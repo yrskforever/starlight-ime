@@ -1,161 +1,127 @@
-# 星光输入法 · 汽水晴空（Starlight IME — Soda Sky）
+# 星光输入法 · 汽水晴空（Starlight IME）
 
-> 纯原生 **Rust + Direct2D 1.1 + DirectWrite + DirectComposition** 打造的 Windows 中文输入法。  
-> 现已提供 **Windows TSF 系统级输入法（x64）** 与独立桌面演练台，支持 **「汽水晴空 · Soda Sky」** 单主题（含日间「汽水晴空」与深夜「暮海极光」双色板）。
+> 一款专为 **Windows 10 / 11（64 位）** 打造的原生高刷中文拼音输入法。  
+> 自带 **日间「汽水晴空」** 与 **深夜「暮海极光」** 两套通透外观，丝滑流光动效，全本地离线运行、不联网、不打字时零 CPU 占用。
 
-![汽水晴空 · 日间实机渲染](docs/images/soda_sky_light.png)
-
----
-
-## 为什么做「汽水晴空 · Soda Sky」
-
-大多数输入法皮肤容易落入两个极端：要么是沉闷发灰的大面积纯黑块，要么是过度花哨、缺乏克制的低饱和/高噪点贴图。  
-**「汽水晴空」** 的目标是把**物理亚克力流沙立牌的通透光学层次**与**现代无衬线中文排版**结合起来，做到一眼清新、久看耐读、打字跟手：
-
-- **线性空间光学渐变（零脏灰带）**：所有渐变色在 `sRGB → Linear` 精确解码后，经 Direct2D `SCRGB + 16BPC_FLOAT + PREMULTIPLIED` 管线插值，告别传统 sRGB 直插产生的暗浊灰带。
-- **日夜双生，彻底告别沉闷死黑**：
-  - **日间 · 汽水晴空（Soda Sky）**：海盐冰蓝 `#DDF4FF` → 雾白 `#F4FAFF` → 樱花冰粉 `#FFEAF4` 的高明度空气感渐变，搭配有色深墨字 `#14325C`，轻盈通透。
-  - **深夜 · 暮海极光（Twilight Aurora）**：以通透的暮海靛蓝 `#1E3A58` 为卡芯底色（通过单测强制亮度下限 `lum >= 0.03`），叠加极光薄荷 `#7FF0D0` 与冰莓点缀，夜间依然清澈有呼吸感。
-- **现代端正排版**：正文与候选词采用 **思源黑体（Noto Sans SC）**，拼音编码与状态栏遥测采用 **Cascadia Mono** 并启用 OpenType `tnum` 等宽数字，消除高速打字时的横向数字抖动。
-- **全色板 WCAG 对比度守卫**：单元测试对所有文字与渐变最差色标（worst stop）的对比度进行自动校验（主文本 ≥ 7.0:1，次文本/禁用态/徽章 ≥ 4.5:1）。
+![汽水晴空 · 日间实机效果](docs/images/soda_sky_light.png)
 
 ---
 
-## 实机展示
+## 快速上手（3 步用起来）
+
+> **关于安装文件**：本仓库目前提供源码，安装前请先在电脑上安装 [Rust 工具链（MSVC）](https://www.rust-lang.org/zh-CN/tools/install)，在项目文件夹打开终端运行下面这一行命令即可编译生成程序：
+> ```powershell
+> cargo build --workspace --release
+> ```
+> 编译完成后，按下面 3 步就能直接在全系统打字：
+
+### 第 1 步：一键安装
+双击项目根目录下的 **`Install_Starlight_IME.bat`**，在弹出的管理员权限窗口里点 **「是」**，等待黑框提示安装完成即可。
+
+### 第 2 步：切换输入法开始打字
+按键盘上的 **`Win + Space`**（Windows 键 + 空格），在屏幕右侧输入法列表里选择 **「星光输入法」**。  
+现在打开浏览器、记事本、微信/QQ、VS Code 或任意常用软件，直接敲拼音就能输入中文啦！
+
+### 第 3 步：按自己的喜好调节外观与帧率
+装好后屏幕右下角任务栏会出现星光输入法的小图标：
+- **左键点击**：快速切换中文 / 英文模式；
+- **右键点击**：打开设置菜单，可以一键切换：
+  - **日间「汽水晴空」 / 深夜「暮海极光」** 主题
+  - **显示 / 隐藏** 趴在候选框上的破框小猫
+  - **底部光效**：液态棱镜滑轨 / 纯净无底轨（纤薄版）
+  - **刷新率档位**：`60 / 120 / 180 / 240 FPS`（默认 `180 FPS`）
+  - **打开演练台** 或 **退出服务**
+
+> **只想先试玩、不想安装到系统？**  
+> 直接双击运行编译好的 `target\release\starlight-ime.exe`，会弹出一个独立的「桌面演练台」窗口。你可以在里面自由打字、切主题、看动效，关掉后不会在系统里留下任何安装项。
+
+### 重启与卸载
+- **重启输入法服务**：双击 **`Restart_Starlight_Server.bat`**（无需管理员权限，几秒完成热重启）。
+- **彻底卸载**：双击 **`Uninstall_Starlight_IME.bat`**，一键移除系统输入法并清理安装目录。
+- **升级小提示**：如果以后重新安装了新版本，原本已经开着的软件里可能还在用旧版，把那个软件关掉重开一下（或注销重新登录）就能立即生效。
+
+---
+
+## 日常快捷键
+
+| 按键 | 作用 |
+| :--- | :--- |
+| **`Shift`**（轻按一下） | 切换 **中文 / 英文**，标点会自动跟着同步（屏幕旁弹出小提示） |
+| **`Ctrl + .`** | 仅在中文模式下切换 **中文标点 / 英文标点** |
+| **`Space`** / **`1`–`5`** / **鼠标左键** | 选中候选词上屏 |
+| **`←` `→` `↑` `↓`** / **`Tab`** | 切换高亮的候选词 |
+| **`-` `=`** / **`PgUp` `PgDn`** | 上一页 / 下一页 |
+| **`Enter`** | 直接上屏当前输入的英文字母 |
+| **`'`**（单引号） | 手动隔开容易粘连的拼音（例如打 `xi'an` 出「西安」） |
+| **`Esc`** / **`Backspace`** | 取消本次输入 / 删除前一个字母 |
+| **`F2`** | 随时一键切换 **日间 / 深夜** 主题 |
+| **`F3`** | 随时 **显示 / 隐藏** 破框小猫 |
+
+> 在「桌面演练台」窗口里，还可以按 **`F5`** 观看自动打字演示，或输入 `/date`、`/time`、`/mode`、`/kaomoji` 快速插入日期、时间、切换主题和颜文字。
+
+---
+
+## 外观展示
 
 ### 日间 · 汽水晴空
-
-![汽水晴空 · 日间实机渲染](docs/images/soda_sky_light.png)
+![汽水晴空 · 日间实机效果](docs/images/soda_sky_light.png)
 
 ### 深夜 · 暮海极光
-
-![暮海极光 · 深夜实机渲染](docs/images/twilight_aurora_dark.png)
-
----
-
-## 工艺与交互亮点
-
-| 维度 | 实现细节 |
-| :--- | :--- |
-| **Windows TSF 系统级输入** | `starlight_tsf.dll`（x64 TSF COM shim）与后台服务 `starlight-ime.exe --server` 通过零依赖二进制命名管道协议（`starlight-protocol`，`PROTO_VERSION = 2`）通信，可在 Win32 与 Electron/Chromium 等桌面应用中直接输入；注册 `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT` 等 TIP 能力类别，并为管道配置 AppContainer 可访问 ACL。 |
-| **连续棱镜流光边框** | 基于 256×256 连续角向预乘位图画刷（`ID2D1BitmapBrush1`）与 6 层闭合圆角矩形叠加，彻底消除传统分段短线的珠串/接缝伪影；四色棱镜光谱（青 → 紫 → 粉 → 琥珀金）平滑旋转，打字/选词时顺转加速，选词与切中英时触发约 0.55s 薄膜脉冲涟漪。 |
-| **2 档底部光效 + 4 档高刷** | 托盘右键菜单可切换 **液态棱镜滑轨（17-stop 连续渐变零珠子）** 与 **纯净无底轨纤薄版（58 DIP 上下对称）** 两档底部风格，并支持 **60 / 120 / 180 / 240 FPS** 四档帧率切换（默认 180 FPS）；所有偏好原子持久化至 `%APPDATA%\StarlightIME\settings.ini`。 |
-| **晶透亚克力立牌外壳** | 透明亚克力轮廓与破框猫猫独立缓存零接缝合成、原生圆角矩形渲染、斜切解析裁剪折射高光带；零每帧 `CreateLayer` / 布尔几何开销。 |
-| **6 层液态果冻胶囊** | 彩色接触投影 + 海盐苏打/暮海极光渐变 + 底部焦散 + 顶高光弧 + 虹彩细边 + 滑动速度驱动体积守恒挤压（Squash & Stretch）。 |
-| **薄膜虹彩猫爪吊卡** | 弹簧阻尼单摆（`PendulumCharm`），渐变轴角随实时摆角动态偏转并伴随扫光掠过。 |
-| **真 180 FPS 零抖动管线** | 候选窗采用三缓冲固定大透明画布（`resize_count = 0`）+ 线程级渐变缓存 + 固定相位高分辨率定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`）；所有静止态自动进入 `MsgWaitForMultipleObjects` 深度睡眠，**0% 空闲 CPU 占用**。 |
-| **破框透明穿透 + 独立浮标** | 基于 `WS_EX_NOREDIRECTIONBITMAP` + `SetWindowRgn` + `WM_NCHITTEST` 精确命中快照实现透明区跨进程穿透；中英/标点切换 Mode Toast 拆分为独立分层穿透窗口，零黑框、不抢焦点（`WS_EX_NOACTIVATE`）。 |
-| **中英切换与标点联动** | 轻按 `Shift` 切换中/英文并强制同步标点模式（英文 → 英文标点，回中文 → 中文全角标点），同时复位成对引号并显示 900ms 独立浮标；`Ctrl+.` 仅在中文模式下切换中文全角 / 英文半角标点（英文态自动放行）。 |
-| **拼音与编辑体验** | 内置压缩词典 + Viterbi 分词（严守音节边界与自然同音词序，如 `fan'gan → 反感` / `fang'an → 方案` / `tuangou → 团购` / `biandile → 变低了`）；动态宽度感知分页；物理按压级空格确认保护（长按 auto-repeat 也不多出空格）。 |
-| **托盘与设置** | 托盘左键切中英，右键菜单可切换主题、破框猫猫挂件、底部光效、目标帧率、显隐演练台或退出服务；设置原子写入 `%APPDATA%\StarlightIME\settings.ini`。 |
+![暮海极光 · 深夜实机效果](docs/images/twilight_aurora_dark.png)
 
 ---
 
-## 实测性能（Windows 11 x64 原生 Release 构建）
+## 核心亮点
 
-- **查词延迟**：`~17 – 35 μs`
-- **单帧渲染耗时**：RTX 5060 + 180Hz 主屏实测静止流光 **`2.24 ms`**（p95 `2.83 ms`）、打字 Morph **`2.56 ms`**（p95 `3.57 ms`），全程 `resize_count = 0`
-- **真机实测帧率**：静止流光 **`179.56 FPS`** / 打字 Morph **`179.45 FPS`**（支持托盘 `60 / 120 / 180 / 240 FPS` 四档切换）
-- **自动化验证**：全工作区 `115 / 115` 单元测试通过（主程序 76 + 协议 7 + TSF 32），`RUSTFLAGS="-D warnings"` 零告警
-- **空闲占用**：无输入且动效停稳后进入深度睡眠，**0% 空闲 CPU**
-
----
-
-## 快捷键一览
-
-| 快捷键 | 功能 |
-| :--- | :--- |
-| `Shift`（轻按） | 中 / 英文模式切换，并联动标点模式与成对引号复位（900ms 浮标提示） |
-| `Ctrl + .` | 中文模式下切换中文全角 / 英文半角标点（英文模式下忽略） |
-| `Space` | 确认上屏当前高亮候选（零多余空格） |
-| `1` – `5` / 鼠标点击 | 直接选词上屏 |
-| `←` `→` `↑` `↓` `Tab` | 切换高亮候选（胶囊弹簧跟随） |
-| `-` `=` / `PgUp` `PgDn` | 翻页 |
-| `'` | 手动音节分隔符（组词态） |
-| `Enter` | 上屏原始拼音串（去除隔音符） |
-| `Esc` / `Backspace` | 取消当前组词 / 删除编码 |
-| `F2` | 切换 **日间 · 汽水晴空** / **深夜 · 暮海极光** |
-| `F3` | 开启 / 关闭破框猫猫挂件 |
-| `F5` | 启动自动打字与日夜切换演示（演练台） |
-| `/date` `/time` `/mode` `/kaomoji` | 斜杠快捷指令（插入日期/时间、切换主题、打开颜文字面板） |
-
-> 说明：`F5` 自动演示仅用于桌面演练台；TSF 系统级模式下同样支持 `F2` / `F3` 与上述输入、选词、翻页、中英及标点快捷键。
+- **通透好看，久看不累**：日间是清透的冰蓝与樱粉，深夜是柔和的靛蓝与极光薄荷，拒绝沉闷死黑，所有字色都通过高对比度校验，清晰耐读。
+- **丝滑棱镜流光**：候选框外圈自带连续流转的四色棱镜流光，打字和切词时自然加速并触发涟漪；支持「液态滑轨」与「纯净纤薄」两种底部样式。
+- **高刷跟手，不打字零占用**：原生 GPU 渲染，专为高刷屏优化（默认 `180 FPS`，可选 `60 / 120 / 180 / 240 FPS`）；停手后自动深度休眠，后台 **0% CPU 占用**。
+- **省心的打字细节**：轻按 `Shift` 同步切中英和标点、自然分词不乱拆、自带本地个人词频记忆（越用越懂你）、透明边缘点击穿透不遮挡、独立模式浮标不抢窗口焦点。
+- **纯本地、无打扰**：无广告、无遥测、当前关闭全部在线 AI 接口，所有设置与个人词库仅保存在本机 `%APPDATA%\StarlightIME\`。
 
 ---
 
-## 系统兼容性与当前支持边界
+## 使用前的小提醒
 
-### 当前已验证支持
-
-- **Windows 10 / 11 x64 原生桌面应用**：包括 Win32 应用与 Electron/Chromium 类应用，可通过 x64 TSF 输入法获得原生中文输入体验。
-
-### 当前架构限制（诚实说明）
-
-1. **32 位（x86 / WOW64）宿主**：当前安装包仅构建并注册 x64 版 TSF DLL（`C:\Program Files\Starlight\x64\starlight_tsf.dll`），**32 位进程暂不支持原生 TSF 注入**。
-2. **受限 AppContainer / UWP 沙箱应用**：虽然已声明 `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT` 能力类别并为命名管道配置 ACL/AppContainer 访问权限，但尚未在全部高受限 AppContainer 环境中形成完整闭环验证；部分受限沙箱应用可能自动降级为英文直通。
+- **支持范围**：支持 Windows 10 / 11（64 位）下绝大多数常用桌面软件（浏览器、聊天软件、Office、VS Code、记事本等）。
+- **暂不支持的场景**：目前仅提供 64 位版本，少数老旧 32 位软件或高受限 UWP 沙箱应用里会自动退回英文输入，不会卡死或影响正常使用。
+- **推荐字体**：电脑安装了 **思源黑体（Noto Sans SC）** 与 **Cascadia Mono** 时排版效果最佳；没安装也会自动平滑使用系统自带字体。
 
 ---
 
-## 本地构建与运行
+## 开发者与进阶信息
 
-### 环境要求
+<details>
+<summary>展开查看：技术栈、实测性能、测试/压测命令与项目目录</summary>
 
-- Windows 10 / 11（x64）
-- Rust 工具链（MSVC，2021 edition）
-- 推荐安装 **Noto Sans SC** 与 **Cascadia Mono** 字体（未安装时自动平滑回退至系统字体）
+### 技术栈与实测性能
+- **技术实现**：纯原生 Rust + Direct3D 11 / Direct2D 1.1 / DirectWrite / DirectComposition；通过 x64 Windows TSF COM shim（`starlight_tsf.dll`）与后台服务进程（`starlight-ime.exe --server`）经零依赖二进制命名管道协议（`starlight-protocol`，`PROTO_VERSION = 2`）通信。
+- **高刷管线**：连续 256×256 角向位图流光画刷 + 三缓冲固定透明画布（全程 `resize_count = 0`）+ 线程级渐变缓存 + 固定相位高分辨率定时器 + 独立分层穿透 Mode Toast 窗口。
+- **真机实测数据（Windows 11 x64，RTX 5060 + 180Hz 屏）**：
+  - 查词延迟：`~17 – 35 μs`
+  - 静止流光：`179.56 FPS`，单帧平均 `2.24 ms`（p95 `2.83 ms`）
+  - 打字 Morph：`179.45 FPS`，单帧平均 `2.56 ms`（p95 `3.57 ms`）
+  - 工作区自动化测试：`115 / 115` 全部通过（主程序 76 + 协议 7 + TSF 32），`RUSTFLAGS="-D warnings"` 零告警。
 
-### 工作区与构建命令
-
-仓库已配置 Cargo 工作区，`[workspace]` 的 `default-members` 显式包含全部 3 个成员包：
-
-```toml
-default-members = [".", "crates/starlight-protocol", "crates/starlight-tsf"]
-```
-
-因此直接执行 `cargo test` / `cargo build --release` 也会默认覆盖 `starlight-protocol` 与 `starlight-tsf`，不会遗漏编译与单元测试；推荐显式使用 `--workspace` 命令以保持清晰：
-
+### 常用开发命令
 ```powershell
-# 运行全量单元测试（工作区全部 3 个成员包：主程序 + 协议 + TSF shim）
+# 运行全工作区单元测试（主程序 + 协议 + TSF）
 cargo test --workspace --release
 
-# 编译全部 Release 产物（target\release\starlight-ime.exe 与 starlight_tsf.dll）
+# 编译全部 Release 产物（starlight-ime.exe 与 starlight_tsf.dll）
 cargo build --workspace --release
 
-# 启动桌面演练台（非 TSF 系统模式）
-.\target\release\starlight-ime.exe
-
-# 可选：离线自动重拍实机 GPU 展示图
+# 离线重拍日/夜实机展示图
 .\target\release\starlight-ime.exe --screenshot .\docs\images
 
-# 可选：导出 2 档底部光效（液态滑轨 / 纯净无底轨）对比图
+# 导出 2 档底部光效对比图
 .\target\release\starlight-ime.exe --compare-accents .\docs\images\accents
 
-# 可选：执行真机 GPU 帧率与单帧耗时压测
+# 执行真机 GPU 帧率与单帧耗时压测
 .\target\release\starlight-ime.exe --bench-fps .\bench_fps.txt
 ```
 
----
-
-## 安装为 Windows 系统级 TSF 输入法
-
-> 安装前请先执行 `cargo build --workspace --release`，确保 `target\release\starlight-ime.exe` 与 `starlight_tsf.dll` 来自同一次构建。
-
-| 脚本 | 作用 |
-| :--- | :--- |
-| `Install_Starlight_IME.bat`（调用 `scripts\install_tsf.ps1`） | **一键安装**：自动请求管理员权限，复制 x64 产物到 `C:\Program Files\Starlight`，授予 `ALL APPLICATION PACKAGES` 读取/执行权限，`regsvr32` 注册 x64 TSF COM，在当前用户语言栏注册输入法，并以 `--server --replace` 启动后台服务。支持 `-NoStart` 仅注册不启动。 |
-| `Restart_Starlight_Server.bat`（调用 `scripts\restart_server.ps1`） | **一键热重启后台服务**：无需管理员权限、不动系统 DLL；默认优先启动已安装版（传入 `-Dev` 可强制使用仓库开发版），通过命名管道 Hello 握手校验新服务 PID 与协议版本后完成切换。 |
-| `Uninstall_Starlight_IME.bat`（调用 `scripts\uninstall_tsf.ps1`） | **一键卸载**：从当前用户语言栏移除条目、停止服务、注销 TSF COM 并清理安装目录。 |
-
-### 热升级与旧 DLL 提示说明
-
-- 升级 DLL 时，安装脚本会将正在被占用的旧版 `starlight_tsf.dll` 重命名为带时间戳的 `starlight_tsf.*.old` 备份后再复制新文件。
-- 安装与热重启脚本结束前都会扫描当前进程：若检测到仍有宿主应用映射着旧版 `starlight_tsf*.old` DLL，会列出对应进程并提示**重启这些应用（或注销重新登录）**，新 DLL 才会完全生效；受保护/高权限进程无权检查时也会明确给出警告。
-- 若协议版本（`PROTO_VERSION`）发生升级，仅热重启后台服务不足以更新系统 DLL，必须重新运行 `install_tsf.ps1` 安装新 DLL；否则旧 DLL 与新 Server 版本不匹配会立即断开连接并自动降级为直通输入。
-
----
-
-## 项目结构
-
+### 项目结构
 ```text
 starlight-ime/
 ├── crates/
@@ -192,14 +158,10 @@ starlight-ime/
 └── Cargo.toml
 ```
 
+</details>
+
 ---
-
-## 说明与路线图
-
-- 当前版本已提供 **x64 Windows TSF 系统级输入法**（安装/热重启/卸载脚本）以及用于视觉与交互演示的独立桌面演练台。
-- **AI 能力接口当前处于关闭状态**：仓库不包含在线润色、续写或聊天功能，相关旧入口与斜杠指令已移除（仅保留 `/date` `/time` `/mode` `/kaomoji`）。
-- 后续规划：完善高受限 AppContainer 沙箱兼容性验证、用户自定义词库与主题扩展接口。
 
 ## License
 
-[MIT](LICENSE)
+MIT
