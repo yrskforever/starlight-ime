@@ -53,6 +53,59 @@ pub(crate) fn toast_canvas_px_for_dpi(dpi: f32) -> (u32, u32) {
     (w, h)
 }
 
+/// 选择外部 TSF 候选框的显示器边界：
+/// 当前台窗口完全覆盖整块显示器（全屏/无边框游戏盖住任务栏）时使用 rcMonitor，否则使用 rcWork。
+pub(crate) fn select_anchor_bounds(
+    fg_rect: Option<RECT>,
+    monitor_rect: RECT,
+    work_rect: RECT,
+) -> RECT {
+    if let Some(fg) = fg_rect {
+        if fg.left <= monitor_rect.left
+            && fg.top <= monitor_rect.top
+            && fg.right >= monitor_rect.right
+            && fg.bottom >= monitor_rect.bottom
+        {
+            return monitor_rect;
+        }
+    }
+    work_rect
+}
+
+/// 垂直定位候选窗外框 Y 坐标（`card_y - top_m_px`）：
+/// 优先下方弹出 → 其次上方弹出 → 极窄时选空间更大一侧并夹紧到 bounds，避免无脑压住光标。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place_candidate_vertical(
+    anchor_top: i32,
+    anchor_bottom: i32,
+    card_h_px: i32,
+    top_m_px: i32,
+    pad_b_px: i32,
+    gap_below: i32,
+    gap_above: i32,
+    bounds_top: i32,
+    bounds_bottom: i32,
+) -> i32 {
+    let total_h_px = top_m_px + card_h_px + pad_b_px;
+    let max_y = (bounds_bottom - total_h_px).max(bounds_top);
+    let below_fits = anchor_bottom + gap_below + card_h_px + pad_b_px <= bounds_bottom;
+    let above_fits = anchor_top - gap_above - card_h_px - top_m_px >= bounds_top;
+    let card_y = if below_fits {
+        anchor_bottom + gap_below
+    } else if above_fits {
+        anchor_top - card_h_px - gap_above
+    } else {
+        let space_above = anchor_top - bounds_top;
+        let space_below = bounds_bottom - anchor_bottom;
+        if space_above >= space_below {
+            bounds_top + top_m_px
+        } else {
+            bounds_bottom - pad_b_px - card_h_px
+        }
+    };
+    (card_y - top_m_px).clamp(bounds_top, max_y)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RedrawFlags {
     pub stage_dirty: bool,
@@ -1042,21 +1095,23 @@ impl App {
         self.immediate_redraw = true;
     }
 
-    /// 外部 TSF 模式缺少有效光标矩形时的安全兜底锚点（前台窗口工作区底部居中，
+    /// 外部 TSF 模式缺少有效光标矩形时的安全兜底锚点（前台窗口工作区/全屏显示器底部居中，
     /// 其次屏幕鼠标位置），绝不回退到隐藏演练台窗口坐标。
     pub(crate) fn external_tsf_fallback_anchor(&self) -> (i32, i32, i32) {
         unsafe {
             let fg = GetForegroundWindow();
             if !fg.0.is_null() && fg != self.stage_hwnd && fg != self.cand_hwnd {
+                let mut fg_rc = RECT::default();
+                let fg_rect = GetWindowRect(fg, &mut fg_rc).ok().map(|_| fg_rc);
                 let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
                 };
                 if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                    let work = mi.rcWork;
-                    let cx = work.left + (work.right - work.left) / 2;
-                    let bottom = work.bottom - 20;
+                    let bounds = select_anchor_bounds(fg_rect, mi.rcMonitor, mi.rcWork);
+                    let cx = bounds.left + (bounds.right - bounds.left) / 2;
+                    let bottom = bounds.bottom - 20;
                     return (cx, bottom - 22, bottom);
                 }
             }
@@ -1108,17 +1163,27 @@ impl App {
                 None
             };
             if let Some((anchor_left, anchor_top, anchor_bottom)) = external_anchor {
-                let pt = POINT { x: anchor_left, y: anchor_bottom };
+                // 使用 (anchor_left, anchor_top) 选显示器，避免全屏游戏底部贴屏底时 exclusive bottom 落入下方堆叠副屏
+                let pt = POINT { x: anchor_left, y: anchor_top };
                 let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
                 };
-                let work = if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                    mi.rcWork
+                let (mon_rect, work_rect) = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    (mi.rcMonitor, mi.rcWork)
                 } else {
-                    RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
+                    let fallback = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+                    (fallback, fallback)
                 };
+                let fg = GetForegroundWindow();
+                let fg_rect = if !fg.0.is_null() && fg != self.stage_hwnd && fg != self.cand_hwnd {
+                    let mut fg_rc = RECT::default();
+                    GetWindowRect(fg, &mut fg_rc).ok().map(|_| fg_rc)
+                } else {
+                    None
+                };
+                let bounds = select_anchor_bounds(fg_rect, mon_rect, work_rect);
                 let mut dpi_x = 0u32;
                 let mut dpi_y = 0u32;
                 let target_dpi = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
@@ -1136,18 +1201,22 @@ impl App {
                 let pad_b_px = (CAND_PAD_B * cand_scale).ceil() as i32;
                 let total_h_px = ((card_h + 8.0 + top_m + CAND_PAD_B) * cand_scale)
                     .ceil() as i32;
-                let total_h_px = total_h_px.max(top_m_px + card_h_px + pad_b_px);
-                let below_y = anchor_bottom + (24.0 * cand_scale).round() as i32 - top_m_px;
+                let effective_pad_b_px = pad_b_px.max(total_h_px - top_m_px - card_h_px);
+                let gap_below = (24.0 * cand_scale).round() as i32;
                 let gap_above = (14.0 * cand_scale).round() as i32;
-                let card_y = if below_y + total_h_px > work.bottom {
-                    anchor_top - card_h_px - gap_above
-                } else {
-                    below_y + top_m_px
-                };
-                let max_x = (work.right - total_w_px).max(work.left);
-                let max_y = (work.bottom - total_h_px).max(work.top);
-                self.cand_screen_x = (anchor_left - pad_l_px).clamp(work.left, max_x);
-                self.cand_screen_y = (card_y - top_m_px).clamp(work.top, max_y);
+                let max_x = (bounds.right - total_w_px).max(bounds.left);
+                self.cand_screen_x = (anchor_left - pad_l_px).clamp(bounds.left, max_x);
+                self.cand_screen_y = place_candidate_vertical(
+                    anchor_top,
+                    anchor_bottom,
+                    card_h_px,
+                    top_m_px,
+                    effective_pad_b_px,
+                    gap_below,
+                    gap_above,
+                    bounds.top,
+                    bounds.bottom,
+                );
                 return;
             }
 
@@ -1209,7 +1278,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_wait_timeout_ms, demo_step_due, toast_canvas_px_for_dpi, RedrawFlags};
+    use super::{
+        compute_wait_timeout_ms, demo_step_due, place_candidate_vertical, select_anchor_bounds,
+        toast_canvas_px_for_dpi, RedrawFlags,
+    };
+    use windows::Win32::Foundation::RECT;
     use crate::renderer::{
         graphics_recovery_backoff_ms, graphics_recovery_should_retry,
     };
@@ -1307,5 +1380,66 @@ mod tests {
     fn toast_canvas_is_fixed_to_toast_size_plus_28_dip_padding() {
         assert_eq!(toast_canvas_px_for_dpi(96.0), (144, 62));
         assert_eq!(toast_canvas_px_for_dpi(144.0), (216, 93));
+    }
+
+    #[test]
+    fn select_anchor_bounds_uses_monitor_for_borderless_fullscreen_and_work_for_windowed() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        // 无边框全屏覆盖整块显示器 -> 返回 rcMonitor
+        assert_eq!(select_anchor_bounds(Some(mon), mon, work), mon);
+        // 略微超出显示器边界（例如某些 DX 全屏）-> 返回 rcMonitor
+        let overscan = RECT {
+            left: -2,
+            top: -2,
+            right: 1922,
+            bottom: 1082,
+        };
+        assert_eq!(select_anchor_bounds(Some(overscan), mon, work), mon);
+        // 普通窗口未覆盖任务栏 -> 返回 rcWork
+        let windowed = RECT {
+            left: 100,
+            top: 60,
+            right: 1700,
+            bottom: 980,
+        };
+        assert_eq!(select_anchor_bounds(Some(windowed), mon, work), work);
+        // 无前台矩形 -> 返回 rcWork
+        assert_eq!(select_anchor_bounds(None, mon, work), work);
+    }
+
+    #[test]
+    fn place_candidate_vertical_prefers_below_then_above_then_larger_side() {
+        // 正常下方空间足够：放下方
+        let y_below = place_candidate_vertical(300, 324, 74, 20, 14, 24, 14, 0, 1032);
+        assert_eq!(y_below, 324 + 24 - 20);
+
+        // 贴底（全屏/无边框或工作区底部）：上翻不压光标
+        let y_above = place_candidate_vertical(928, 952, 74, 20, 14, 24, 14, 0, 1032);
+        assert_eq!(y_above, 928 - 14 - 74 - 20);
+
+        // 极窄空间且上方空间 > 下方空间：贴顶（远离光标）
+        let y_narrow_top = place_candidate_vertical(100, 124, 120, 20, 14, 24, 14, 0, 150);
+        assert_eq!(y_narrow_top, 0);
+
+        // 极窄空间且下方空间 > 上方空间：贴底（远离光标）
+        let y_narrow_bot = place_candidate_vertical(40, 64, 120, 20, 14, 24, 14, 0, 180);
+        assert_eq!(y_narrow_bot, 180 - (20 + 120 + 14));
+
+        // 副屏负坐标（位于主屏上方 -1080..0）
+        let y_neg_below = place_candidate_vertical(-800, -776, 74, 20, 14, 24, 14, -1080, 0);
+        assert_eq!(y_neg_below, -776 + 24 - 20);
+        let y_neg_above = place_candidate_vertical(-90, -66, 74, 20, 14, 24, 14, -1080, 0);
+        assert_eq!(y_neg_above, -90 - 14 - 74 - 20);
     }
 }

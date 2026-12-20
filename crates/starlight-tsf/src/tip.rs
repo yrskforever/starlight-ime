@@ -45,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::diag;
 use crate::edit::{
-    apply_edit_ops, end_composition_keep_text, query_caret_rect, read_surrounding_text,
-    replace_selection_checked, ClosureEditSession,
+    apply_edit_ops, end_composition_keep_text, probe_tsf_caret_rect, read_surrounding_text,
+    replace_selection_checked, resolve_caret_on_ui_thread, ClosureEditSession, TsfCaretProbe,
 };
 use crate::ipc::{
     IpcClient, PushFrame, WM_APP_IPC_DISCONNECTED, WM_APP_IPC_PUSH, WM_APP_IPC_READY,
@@ -135,8 +135,7 @@ fn composition_identity_matches(current: Option<usize>, stale: usize) -> bool {
 struct CaretQueryResult {
     gen: u64,
     ctx_id: u32,
-    rc: CaretRectMsg,
-    retry_nolayout: bool,
+    probe: TsfCaretProbe,
 }
 
 struct CaretEmitState {
@@ -950,7 +949,7 @@ impl StarlightTip_Impl {
                 Ok(guard) => guard.clone(),
                 Err(_) => None,
             };
-            let (rc, retry) = query_caret_rect(&ctx_clone, ec, comp_opt.as_ref());
+            let probe = probe_tsf_caret_rect(&ctx_clone, ec, comp_opt.as_ref());
             let hwnd = {
                 let mut cs = match state_c.lock() {
                     Ok(guard) => guard,
@@ -959,8 +958,7 @@ impl StarlightTip_Impl {
                 cs.pending.push_back(CaretQueryResult {
                     gen: captured_gen,
                     ctx_id: captured_ctx_id,
-                    rc,
-                    retry_nolayout: retry,
+                    probe,
                 });
                 cs.msg_hwnd
             };
@@ -992,10 +990,22 @@ impl StarlightTip_Impl {
         };
         let pending: Vec<CaretQueryResult> = {
             let mut cs = lock_caret_state(&caret_state);
-            cs.pending.drain(..).collect()
+            let active_gen = cs.active_gen;
+            let cur_ctx_id = cs.cur_ctx_id;
+            cs.pending
+                .drain(..)
+                .filter(|item| item.gen == active_gen && item.ctx_id == cur_ctx_id)
+                .collect()
         };
         for item in pending {
-            self.commit_caret_result(item.gen, item.ctx_id, item.rc, item.retry_nolayout);
+            let resolved = resolve_caret_on_ui_thread(item.probe);
+            self.commit_caret_result(
+                item.gen,
+                item.ctx_id,
+                resolved.rc,
+                resolved.retry_nolayout,
+                resolved.is_window_fallback,
+            );
         }
     }
 
@@ -1005,6 +1015,7 @@ impl StarlightTip_Impl {
         ctx_id: u32,
         mut rc: CaretRectMsg,
         retry_nolayout: bool,
+        is_window_fallback: bool,
     ) {
         let caret_state = match self.borrow_inner() {
             Some(st) => Arc::clone(&st.caret_state),
@@ -1029,7 +1040,10 @@ impl StarlightTip_Impl {
                 }
             } else {
                 cs.nolayout_retries = 0;
-                cs.last_caret = Some((ctx_id, rc));
+                // 仅真实坐标（L1~L4）写入 last_caret，防止 L5 窗口兜底污染缓存
+                if !is_window_fallback {
+                    cs.last_caret = Some((ctx_id, rc));
+                }
                 None
             }
         };
@@ -1050,7 +1064,13 @@ impl StarlightTip_Impl {
         }
     }
 
-    fn emit_caret_rect(&self, ctx_id: u32, rc: CaretRectMsg, retry_nolayout: bool) {
+    fn emit_caret_rect(
+        &self,
+        ctx_id: u32,
+        rc: CaretRectMsg,
+        retry_nolayout: bool,
+        is_window_fallback: bool,
+    ) {
         let caret_state = match self.borrow_inner() {
             Some(st) => Arc::clone(&st.caret_state),
             None => return,
@@ -1062,7 +1082,7 @@ impl StarlightTip_Impl {
             }
             cs.active_gen
         };
-        self.commit_caret_result(gen, ctx_id, rc, retry_nolayout);
+        self.commit_caret_result(gen, ctx_id, rc, retry_nolayout, is_window_fallback);
     }
 
     fn send_clear_session(&self) {
@@ -2491,7 +2511,7 @@ impl ITfKeyEventSink_Impl for StarlightTip_Impl {
 
             let mut edit_failed_for_ops = false;
             if resp_ops_non_empty || resp_composing {
-                let caret_slot: Rc<RefCell<Option<(CaretRectMsg, bool)>>> =
+                let caret_slot: Rc<RefCell<Option<TsfCaretProbe>>> =
                     Rc::new(RefCell::new(None));
                 let caret_c = Rc::clone(&caret_slot);
                 let ops = resp.ops;
@@ -2513,10 +2533,10 @@ impl ITfKeyEventSink_Impl for StarlightTip_Impl {
                                 apply_edit_ops(&ctx_c, ec, &sink, &mut *comp_guard, &ops)?;
                             }
                             if need_caret {
-                                let (rc, retry) =
-                                    query_caret_rect(&ctx_c, ec, (*comp_guard).as_ref());
+                                let probe =
+                                    probe_tsf_caret_rect(&ctx_c, ec, (*comp_guard).as_ref());
                                 if let Ok(mut slot) = caret_c.try_borrow_mut() {
-                                    *slot = Some((rc, retry));
+                                    *slot = Some(probe);
                                 }
                             }
                             Ok(())
@@ -2548,8 +2568,14 @@ impl ITfKeyEventSink_Impl for StarlightTip_Impl {
                         .try_borrow_mut()
                         .ok()
                         .and_then(|mut slot| slot.take());
-                    if let Some((rc, retry)) = taken {
-                        self.emit_caret_rect(ctx_id, rc, retry);
+                    if let Some(probe) = taken {
+                        let resolved = resolve_caret_on_ui_thread(probe);
+                        self.emit_caret_rect(
+                            ctx_id,
+                            resolved.rc,
+                            resolved.retry_nolayout,
+                            resolved.is_window_fallback,
+                        );
                     }
                 }
             }
