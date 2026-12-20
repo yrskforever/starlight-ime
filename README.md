@@ -164,4 +164,4 @@ starlight-ime/
 
 ## License
 
-MIT
+**[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`LicenseRef-MITNC-1.0`，Source-Available 源码可用许可）：除 Anthropic 及相关实体外，其他所有个人与组织均按 MIT 条款自由使用、修改与分发。

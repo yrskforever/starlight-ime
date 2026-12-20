@@ -12,7 +12,7 @@ name = "starlight-ime"
 version = "0.1.0"
 edition = "2021"
 description = "Native Rust + Direct2D + DirectComposition Chinese IME — Soda Sky theme"
-license = "MIT"
+license-file = "LICENSE"
 
 [dependencies]
 flate2 = "1"
