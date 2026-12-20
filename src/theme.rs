@@ -111,6 +111,8 @@ const SODA_L_CHARM: Ramp = &[
     st(0.75, 0xE2FBF0, 0.90),
     st(1.00, 0xD6F4FF, 0.92),
 ];
+const SODA_L_TOAST_CN: Ramp = &[st(0.0, 0xFFE4EF, 1.0), st(1.0, 0xFFC9DC, 1.0)];
+const SODA_L_TOAST_EN: Ramp = &[st(0.0, 0xD6F2FF, 1.0), st(1.0, 0xC4F1E2, 1.0)];
 
 // ── 主题 1 · 夜「暮海极光」（清透暮海靛蓝 + 极光薄荷 + 冰蓝樱粉微光，告别死黑！）──
 const SODA_D_STAGE: Ramp = &[
@@ -151,6 +153,8 @@ const SODA_D_CHARM: Ramp = &[
     st(0.75, 0xA6F0DC, 0.88),
     st(1.00, 0x9CD4FF, 0.90),
 ];
+const SODA_D_TOAST_CN: Ramp = &[st(0.0, 0x3B1E3A, 1.0), st(1.0, 0x55264A, 1.0)];
+const SODA_D_TOAST_EN: Ramp = &[st(0.0, 0x143650, 1.0), st(1.0, 0x1C4A62, 1.0)];
 
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeTokens {
@@ -174,16 +178,13 @@ pub struct ThemeTokens {
     pub frame_ring_alt: D2D1_COLOR_F,
     pub ink_outline: D2D1_COLOR_F,
     pub card_core: D2D1_COLOR_F,
-    pub card_sub: D2D1_COLOR_F,
     pub divider: D2D1_COLOR_F,
 
     // 选中胶囊与序号徽章
-    pub sel_fill: D2D1_COLOR_F,
     pub sel_fill_top: D2D1_COLOR_F,
     pub sel_border: D2D1_COLOR_F,
     pub sel_accent_bar: D2D1_COLOR_F,
     pub sel_text: D2D1_COLOR_F,
-    pub badge_fill: D2D1_COLOR_F,
     pub badge_text: D2D1_COLOR_F,
 
     // 耳标、五金与猫爪
@@ -218,7 +219,20 @@ pub struct ThemeTokens {
     pub btn_active_ramp: Ramp,
     pub badge_ramp: Ramp,
     pub charm_ramp: Ramp,
-    pub sand: [D2D1_COLOR_F; 5],
+
+    // ── 模式浮标（高对比琉璃色板）──
+    pub toast_cn_ramp: Ramp,
+    pub toast_en_ramp: Ramp,
+    pub toast_text: D2D1_COLOR_F,
+
+    // ── 02 Prism Prompt 同款棱镜边框光谱 ──
+    pub prism_rim: [D2D1_COLOR_F; 4],
+    pub prism_glow_alpha: f32,
+    pub prism_ring_alpha: f32,
+
+    // ── 高级光学底部动效底槽与光核色 ──
+    pub accent_track: D2D1_COLOR_F,
+    pub accent_core: D2D1_COLOR_F,
 }
 
 impl ThemeTokens {
@@ -243,15 +257,12 @@ impl ThemeTokens {
                 frame_ring_alt: hex(0xC9E0F2, 0.85),
                 ink_outline: hex(0x2A4A72, 0.80),
                 card_core: hex(0xFBFDFF, 0.96),
-                card_sub: hex(0xEAF6FD, 0.92),
                 divider: hex(0xD6E8F5, 0.90),
 
-                sel_fill: hex(0xCDEBFF, 1.0),
                 sel_fill_top: hex(0xFFFFFF, 0.85),
                 sel_border: hex(0x8CC6F0, 1.0),
                 sel_accent_bar: hex(0xF06A9B, 1.0),
                 sel_text: hex(0x0F2B52, 1.0),
-                badge_fill: hex(0xA6E1FA, 1.0),
                 badge_text: hex(0x0F2B52, 1.0),
 
                 tab_text: hex(0x0E3A4E, 1.0),
@@ -287,13 +298,19 @@ impl ThemeTokens {
                 btn_active_ramp: SODA_L_BTN,
                 badge_ramp: SODA_L_BADGE,
                 charm_ramp: SODA_L_CHARM,
-                sand: [
-                    hex(0x9ED8FF, 1.0),
-                    hex(0xB5EEDC, 1.0),
-                    hex(0xD2CBFF, 1.0),
-                    hex(0xFFC6D9, 1.0),
-                    hex(0xFFFFFF, 1.0),
+                toast_cn_ramp: SODA_L_TOAST_CN,
+                toast_en_ramp: SODA_L_TOAST_EN,
+                toast_text: hex(0x0B2A44, 1.0),
+                prism_rim: [
+                    hex(0x14C8FF, 1.0),
+                    hex(0x7458FF, 1.0),
+                    hex(0xFF42A8, 1.0),
+                    hex(0xFF9632, 1.0),
                 ],
+                prism_glow_alpha: 0.42,
+                prism_ring_alpha: 0.92,
+                accent_track: hex(0x6C98C4, 0.22),
+                accent_core: hex(0xFFFFFF, 0.98),
             },
 
             // ── 主题 1 · 夜「暮海极光」──
@@ -315,15 +332,12 @@ impl ThemeTokens {
                 frame_ring_alt: hex(0x16304A, 0.90),
                 ink_outline: hex(0x9CC8EA, 0.70),
                 card_core: hex(0x1E3A58, 0.96),
-                card_sub: hex(0x1A3550, 0.94),
                 divider: hex(0xBFE6FF, 0.14),
 
-                sel_fill: hex(0x2B5178, 1.0),
                 sel_fill_top: hex(0xE6FFF8, 0.16),
                 sel_border: hex(0x6FD9C4, 1.0),
                 sel_accent_bar: hex(0xFF8FB8, 1.0),
                 sel_text: hex(0xFFFFFF, 1.0),
-                badge_fill: hex(0x8FE8D2, 1.0),
                 badge_text: hex(0x0F2E4A, 1.0),
 
                 tab_text: hex(0xEAFBFF, 1.0),
@@ -359,13 +373,19 @@ impl ThemeTokens {
                 btn_active_ramp: SODA_D_BTN,
                 badge_ramp: SODA_D_BADGE,
                 charm_ramp: SODA_D_CHARM,
-                sand: [
-                    hex(0x7FD8FF, 1.0),
-                    hex(0x8FF0D2, 1.0),
-                    hex(0xB9C4FF, 1.0),
-                    hex(0xFFB3CF, 1.0),
-                    hex(0xFFFFFF, 1.0),
+                toast_cn_ramp: SODA_D_TOAST_CN,
+                toast_en_ramp: SODA_D_TOAST_EN,
+                toast_text: hex(0xF4FCFF, 1.0),
+                prism_rim: [
+                    hex(0x57E5FF, 1.0),
+                    hex(0x7C6EFF, 1.0),
+                    hex(0xFF52B8, 1.0),
+                    hex(0xFFAA4C, 1.0),
                 ],
+                prism_glow_alpha: 0.62,
+                prism_ring_alpha: 0.98,
+                accent_track: hex(0x98D4FF, 0.16),
+                accent_core: hex(0xF6FBFF, 0.98),
             },
         }
     }
@@ -475,6 +495,31 @@ mod tests {
                         lum(t.card_core)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn toast_text_has_wcag_aaa_contrast_on_both_mode_ramps() {
+        for style in [CraftStyle::CrystalAcrylic] {
+            for mode in [ColorMode::Light, ColorMode::Dark] {
+                let t = ThemeTokens::resolve(style, mode);
+                let cn = worst(t.toast_text, t.toast_cn_ramp);
+                assert!(
+                    cn >= 7.0,
+                    "{:?} {:?} toast_text on toast_cn_ramp contrast too low: {:.2}",
+                    style,
+                    mode,
+                    cn
+                );
+                let en = worst(t.toast_text, t.toast_en_ramp);
+                assert!(
+                    en >= 7.0,
+                    "{:?} {:?} toast_text on toast_en_ramp contrast too low: {:.2}",
+                    style,
+                    mode,
+                    en
+                );
             }
         }
     }

@@ -18,7 +18,7 @@ impl Spring {
             pos: initial,
             vel: 0.0,
             target: initial,
-            half_life: half_life.clamp(0.004, 0.032),
+            half_life: half_life.clamp(0.004, 0.085),
             pos_eps: 0.25,
             vel_eps: 5.0,
         }
@@ -87,6 +87,51 @@ impl Spring {
             true
         }
     }
+
+    /// 给弹簧施加瞬时速度冲量（用于灵动按压/果冻回弹）
+    pub fn impulse(&mut self, dv: f64) {
+        self.vel += dv;
+    }
+
+    /// 欠阻尼灵动弹簧（线性常系数 ODE 闭式解析解）：`damping_ratio` 典型 0.72..0.82，
+    /// 产生约 2%–8% 轻盈可控过冲并快速精确归位静止。返回 true 表示仍在运动。
+    pub fn step_bouncy(&mut self, dt: f64, damping_ratio: f64) -> bool {
+        if self.is_settled() {
+            self.pos = self.target;
+            self.vel = 0.0;
+            return false;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        if dt <= 0.0 {
+            return true;
+        }
+        let zeta = damping_ratio.clamp(0.05, 0.999);
+        if zeta >= 0.995 {
+            return self.step(dt);
+        }
+        let omega_n = CRIT_HALF_LIFE_K / self.half_life;
+        let omega_d = omega_n * (1.0 - zeta * zeta).sqrt();
+        let decay_rate = zeta * omega_n;
+        let h = dt;
+        let d = self.pos - self.target;
+        let v = self.vel;
+        let e = (-decay_rate * h).exp();
+        let cos = (omega_d * h).cos();
+        let sin = (omega_d * h).sin();
+        let d_next = e * (d * cos + ((v + decay_rate * d) / omega_d) * sin);
+        let v_next =
+            e * (v * cos - ((decay_rate * v + omega_n * omega_n * d) / omega_d) * sin);
+        self.pos = self.target + d_next;
+        self.vel = v_next;
+
+        if self.is_settled() {
+            self.pos = self.target;
+            self.vel = 0.0;
+            false
+        } else {
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -113,5 +158,52 @@ mod tests {
             );
         }
         assert!((s.pos - near_target).abs() < 1e-3);
+    }
+
+    #[test]
+    fn step_bouncy_has_light_overshoot_and_settles() {
+        let mut s = Spring::position(0.0, 0.032);
+        s.retarget(100.0);
+        let mut max_pos = f64::NEG_INFINITY;
+        let mut frames = 0usize;
+        for _ in 0..960 {
+            let moving = s.step_bouncy(1.0 / 240.0, 0.72);
+            max_pos = max_pos.max(s.pos);
+            frames += 1;
+            if !moving {
+                break;
+            }
+        }
+        let overshoot = (max_pos - 100.0) / 100.0;
+        assert!(
+            overshoot >= 0.01 && overshoot <= 0.10,
+            "bouncy overshoot out of 1%..10% range: {:.4}",
+            overshoot
+        );
+        assert!(s.is_settled(), "bouncy spring did not settle");
+        assert_eq!(s.pos, s.target);
+        assert_eq!(s.vel, 0.0);
+        assert!(frames < 960, "bouncy spring took too long to settle");
+    }
+
+    #[test]
+    fn impulse_excites_bouncy_spring_and_returns_to_rest() {
+        let mut s = Spring::position(50.0, 0.032);
+        s.impulse(800.0);
+        let mut max_pos = f64::NEG_INFINITY;
+        for _ in 0..2400 {
+            max_pos = max_pos.max(s.pos);
+            if !s.step_bouncy(1.0 / 240.0, 0.78) {
+                break;
+            }
+        }
+        assert!(s.is_settled(), "impulsed spring did not settle");
+        assert_eq!(s.pos, 50.0);
+        assert_eq!(s.vel, 0.0);
+        assert!(
+            max_pos - 50.0 >= 1.0,
+            "impulse should visibly displace spring: {}",
+            max_pos - 50.0
+        );
     }
 }

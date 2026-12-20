@@ -13,21 +13,6 @@ pub enum Expression {
     Sad = 7,      // 报错/空结果/票据失效
 }
 
-impl Expression {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Smile => "微笑",
-            Self::Calm => "平静",
-            Self::Surprise => "惊讶",
-            Self::Blush => "害羞",
-            Self::Pout => "鼓腮",
-            Self::Wink => "轻笑",
-            Self::Serious => "专注",
-            Self::Sad => "低落",
-        }
-    }
-}
-
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
@@ -290,5 +275,60 @@ impl SpriteAssets {
             cat_diecut_norm,
             cat_hair_tint,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_cat_sprite_decodes_with_non_empty_alpha_silhouette() {
+        let bytes = include_bytes!("../assets/gemini_smile.png");
+        let img = decode_png_premul_bgra(bytes).expect("embedded cat PNG must decode");
+        assert!(img.width >= 64 && img.height >= 64);
+        assert_eq!(
+            img.bgra_premul.len(),
+            (img.width as usize) * (img.height as usize) * 4
+        );
+
+        let mut opaque = 0usize;
+        let mut transparent = 0usize;
+        let mut semi = 0usize;
+        for px in img.bgra_premul.chunks_exact(4) {
+            let a = px[3];
+            assert!(
+                px[0] <= a && px[1] <= a && px[2] <= a,
+                "premultiplied BGRA channel exceeds alpha"
+            );
+            match a {
+                255 => opaque += 1,
+                0 => transparent += 1,
+                _ => semi += 1,
+            }
+        }
+        let total = (img.width as usize) * (img.height as usize);
+        assert!(
+            opaque > total / 20,
+            "opaque cat silhouette too small: {opaque}/{total}"
+        );
+        assert!(
+            transparent > total / 20,
+            "transparent cutout silhouette too small: {transparent}/{total}"
+        );
+        assert!(semi > 0, "anti-aliased silhouette edge missing");
+
+        let tint = sample_cat_hair_tint(&img);
+        assert!(tint
+            .iter()
+            .all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+
+        // 全部内嵌表情可加载，且猫猫模切透明轮廓点集非空
+        let assets = SpriteAssets::load_embedded().expect("embedded sprite assets must load");
+        assert!(assets.cat_diecut_norm.len() >= 16);
+        for p in &assets.cat_diecut_norm {
+            assert!(p.0.is_finite() && p.1.is_finite());
+            assert!((0.0..=1.0).contains(&p.0) && (0.0..=1.0).contains(&p.1));
+        }
     }
 }

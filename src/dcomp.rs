@@ -1,4 +1,7 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -9,13 +12,13 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_BUFFER_PRECISION_16BPC_FLOAT, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SCRGB, D2D1_COLOR_SPACE_SRGB,
+    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+    D2D1_COLOR_SPACE_SRGB,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -28,12 +31,14 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFontCollection,
-    IDWriteFontCollection1, IDWriteFontFallback, IDWriteTextFormat, IDWriteTextFormat1,
-    IDWriteTextLayout, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
-    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_METRICS,
-    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_UNICODE_RANGE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    IDWriteFontCollection1, IDWriteFontFallback, IDWriteRenderingParams, IDWriteTextFormat,
+    IDWriteTextFormat1, IDWriteTextLayout, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT,
+    DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_PIXEL_GEOMETRY_RGB,
+    DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_UNICODE_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -48,6 +53,7 @@ use windows::Win32::Graphics::Dxgi::{
 use crate::assets::{DecodedImage, SpriteAssets};
 
 pub struct GpuCore {
+    pub adapter_name: String,
     pub d3d_device: ID3D11Device,
     pub d3d_ctx: ID3D11DeviceContext,
     pub dxgi_factory: IDXGIFactory2,
@@ -57,6 +63,7 @@ pub struct GpuCore {
     pub dwrite: IDWriteFactory,
     pub private_fonts: Option<IDWriteFontCollection>,
     pub tabular_typo: Option<IDWriteTypography>,
+    pub text_params: Option<IDWriteRenderingParams>,
 }
 
 fn find_fonts_dir() -> Option<PathBuf> {
@@ -224,6 +231,18 @@ impl GpuCore {
             let d3d_device = d3d_device.unwrap();
             let d3d_ctx = d3d_ctx.unwrap();
             let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+            let adapter_name = dxgi_device
+                .GetAdapter()
+                .and_then(|a| a.GetDesc())
+                .map(|desc| {
+                    let end = desc
+                        .Description
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(desc.Description.len());
+                    String::from_utf16_lossy(&desc.Description[..end])
+                })
+                .unwrap_or_else(|_| "Unknown Adapter".to_string());
             let dxgi_factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let d2d_factory: ID2D1Factory1 =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -244,7 +263,40 @@ impl GpuCore {
                 Some(typo)
             });
 
+            // 清晰锐利的 ClearType 子像素渲染参数：提高伽马对比度、强制满强度子像素覆盖、自然对称抗锯齿
+            let text_params = match dwrite.CreateRenderingParams() {
+                Ok(base) => {
+                    let gamma = match base.GetGamma() {
+                        g if g > 0.0 => g,
+                        _ => 1.8,
+                    };
+                    let raw_contrast = base.GetEnhancedContrast();
+                    let enhanced_contrast = if raw_contrast < 0.65 {
+                        0.75
+                    } else {
+                        raw_contrast
+                    };
+                    let clear_type_level = base.GetClearTypeLevel().max(1.0);
+                    let pixel_geometry = match base.GetPixelGeometry() {
+                        DWRITE_PIXEL_GEOMETRY_FLAT => DWRITE_PIXEL_GEOMETRY_RGB,
+                        g => g,
+                    };
+                    match dwrite.CreateCustomRenderingParams(
+                        gamma,
+                        enhanced_contrast,
+                        clear_type_level,
+                        pixel_geometry,
+                        DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC,
+                    ) {
+                        Ok(p) => Some(p),
+                        Err(_) => Some(base),
+                    }
+                }
+                Err(_) => None,
+            };
+
             Ok(Self {
+                adapter_name,
                 d3d_device,
                 d3d_ctx,
                 dxgi_factory,
@@ -254,6 +306,7 @@ impl GpuCore {
                 dwrite,
                 private_fonts,
                 tabular_typo,
+                text_params,
             })
         }
     }
@@ -384,12 +437,19 @@ pub struct DCompSurface {
     pub ctx: ID2D1DeviceContext,
     pub brush: ID2D1SolidColorBrush,
     pub swapchain: IDXGISwapChain1,
-    pub _target: IDCompositionTarget,
-    pub _visual: IDCompositionVisual,
+    pub dcomp_device: IDCompositionDevice,
+    pub target: Option<IDCompositionTarget>,
+    pub visual: Option<IDCompositionVisual>,
     pub width_px: u32,
     pub height_px: u32,
     pub dpi: f32,
     pub target_bound: bool,
+    pub text_params: Option<IDWriteRenderingParams>,
+    pub last_present: Option<Instant>,
+    pub resize_count: u64,
+    pub capture_next_frame: bool,
+    pub last_captured: Option<(u32, u32, Vec<u8>)>,
+    pub last_capture_error: Option<String>,
 }
 
 impl DCompSurface {
@@ -403,7 +463,7 @@ impl DCompSurface {
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
+                BufferCount: 3,
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -415,7 +475,8 @@ impl DCompSurface {
             let ctx = core
                 .d2d_device
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let _ = ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let _ = ctx.SetTextRenderingParams(core.text_params.as_ref());
             let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 
             let target = core.dcomp_device.CreateTargetForHwnd(hwnd, true)?;
@@ -428,15 +489,43 @@ impl DCompSurface {
                 ctx,
                 brush,
                 swapchain,
-                _target: target,
-                _visual: visual,
+                dcomp_device: core.dcomp_device.clone(),
+                target: Some(target),
+                visual: Some(visual),
                 width_px: w,
                 height_px: h,
                 dpi,
                 target_bound: false,
+                text_params: core.text_params.clone(),
+                last_present: None,
+                resize_count: 0,
+                capture_next_frame: false,
+                last_captured: None,
+                last_capture_error: None,
             };
             s.bind_backbuffer()?;
             Ok(s)
+        }
+    }
+
+    /// 解绑并销毁当前 DComp 目标/视觉，释放 HWND 合成层占用（P1-12）：
+    /// 同一 HWND 的 topmost 合成层仅允许绑定一个 IDCompositionTarget，
+    /// 设备丢失重建前必须先 SetRoot(None)+Commit+DROP 旧目标，否则 CreateTargetForHwnd 必然失败。
+    pub fn release_dcomp_binding(&mut self) {
+        invalidate_grad_cache_for_ctx(&self.ctx);
+        unsafe {
+            self.ctx.SetTarget(None);
+            self.target_bound = false;
+            if let Some(target) = self.target.take() {
+                let _ = target.SetRoot(None::<&IDCompositionVisual>);
+                let _ = self.dcomp_device.Commit();
+                drop(target);
+            }
+            if let Some(visual) = self.visual.take() {
+                let _ = visual.SetContent(None::<&windows::core::IUnknown>);
+                drop(visual);
+            }
+            let _ = self.dcomp_device.Commit();
         }
     }
 
@@ -467,6 +556,7 @@ impl DCompSurface {
             let bmp = self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.ctx.SetTarget(&bmp);
             self.ctx.SetDpi(self.dpi, self.dpi);
+            let _ = self.ctx.SetTextRenderingParams(self.text_params.as_ref());
             self.target_bound = true;
             Ok(())
         }
@@ -483,7 +573,7 @@ impl DCompSurface {
             self.target_bound = false;
             if w != self.width_px || h != self.height_px {
                 if let Err(e) = self.swapchain.ResizeBuffers(
-                    2,
+                    3,
                     w,
                     h,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -494,6 +584,7 @@ impl DCompSurface {
                 }
                 self.width_px = w;
                 self.height_px = h;
+                self.resize_count += 1;
             }
             self.dpi = dpi;
             self.bind_backbuffer()?;
@@ -502,12 +593,29 @@ impl DCompSurface {
         Ok(())
     }
 
-    pub fn present(&self, core: &GpuCore, sync_interval: u32) -> windows::core::Result<()> {
+    pub fn present(&mut self, core: &GpuCore, sync_interval: u32) -> windows::core::Result<()> {
+        if self.capture_next_frame {
+            self.capture_next_frame = false;
+            match self.capture_rgba(core) {
+                Ok(frame) => {
+                    self.last_captured = Some(frame);
+                    self.last_capture_error = None;
+                }
+                Err(e) => {
+                    self.last_captured = None;
+                    self.last_capture_error = Some(format!("{e:?}"));
+                }
+            }
+        }
         unsafe {
             self.swapchain.Present(sync_interval, DXGI_PRESENT(0)).ok()?;
-            core.dcomp_device.Commit()?;
+            self.last_present = Some(Instant::now());
             Ok(())
         }
+    }
+
+    pub fn take_captured(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        self.last_captured.take()
     }
 
     pub fn capture_rgba(&self, core: &GpuCore) -> windows::core::Result<(u32, u32, Vec<u8>)> {
@@ -585,6 +693,12 @@ impl DCompSurface {
             }
             Ok((w, h, out))
         }
+    }
+}
+
+impl Drop for DCompSurface {
+    fn drop(&mut self) {
+        invalidate_grad_cache_for_ctx(&self.ctx);
     }
 }
 
@@ -792,6 +906,39 @@ pub fn stroke_ellipse_b(
     }
 }
 
+/// 将文字绘制框对齐到物理像素网格（左/上取整，右/下不缩小宽高），消除 125% 缩放下的亚像素发虚
+fn snap_text_bounds(ctx: &ID2D1DeviceContext, bounds: D2D_RECT_F) -> D2D_RECT_F {
+    let (mut dpi_x, mut dpi_y) = (96.0_f32, 96.0_f32);
+    unsafe {
+        ctx.GetDpi(&mut dpi_x, &mut dpi_y);
+    }
+    let sx = (dpi_x / 96.0).max(1.0);
+    let sy = (dpi_y / 96.0).max(1.0);
+    let left = (bounds.left * sx).round() / sx;
+    let top = (bounds.top * sy).round() / sy;
+    let w = (bounds.right - bounds.left).max(0.0);
+    let h = (bounds.bottom - bounds.top).max(0.0);
+    let right = (bounds.right * sx).round() / sx;
+    let bottom = (bounds.bottom * sy).round() / sy;
+    D2D_RECT_F {
+        left,
+        top,
+        right: right.max(left + w),
+        bottom: bottom.max(top + h),
+    }
+}
+
+/// P2-10：半透明/淡入淡出文字（alpha < 0.99）在预乘 Alpha 表面上禁用 ClearType 改用灰度抗锯齿，
+/// 避免子像素彩边/发黑；候选卡等不透明背景文字（alpha == 1）继续使用 ClearType 保持锐利。
+#[inline]
+fn text_aa_mode(color: D2D1_COLOR_F) -> windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE {
+    if color.a < 0.99 {
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+    } else {
+        D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+    }
+}
+
 pub fn draw_text(
     ctx: &ID2D1DeviceContext,
     brush: &ID2D1SolidColorBrush,
@@ -802,15 +949,19 @@ pub fn draw_text(
 ) {
     unsafe {
         brush.SetColor(&color);
+        let snapped = snap_text_bounds(ctx, bounds);
         let wide: Vec<u16> = text.encode_utf16().collect();
+        let prev_aa = ctx.GetTextAntialiasMode();
+        let _ = ctx.SetTextAntialiasMode(text_aa_mode(color));
         ctx.DrawText(
             &wide,
             fmt,
-            &bounds,
+            &snapped,
             brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
         );
+        let _ = ctx.SetTextAntialiasMode(prev_aa);
     }
 }
 
@@ -824,8 +975,9 @@ pub fn draw_text_tabular(
     bounds: D2D_RECT_F,
     color: D2D1_COLOR_F,
 ) {
-    let w = (bounds.right - bounds.left).max(1.0);
-    let h = (bounds.bottom - bounds.top).max(1.0);
+    let snapped = snap_text_bounds(ctx, bounds);
+    let w = (snapped.right - snapped.left).max(1.0);
+    let h = (snapped.bottom - snapped.top).max(1.0);
     if let Ok(layout) = core.create_text_layout(text, fmt, w, h) {
         unsafe {
             if let Some(typo) = &core.tabular_typo {
@@ -841,87 +993,141 @@ pub fn draw_text_tabular(
                 }
             }
             brush.SetColor(&color);
+            let prev_aa = ctx.GetTextAntialiasMode();
+            let _ = ctx.SetTextAntialiasMode(text_aa_mode(color));
             ctx.DrawTextLayout(
                 D2D_POINT_2F {
-                    x: bounds.left,
-                    y: bounds.top,
+                    x: snapped.left,
+                    y: snapped.top,
                 },
                 &layout,
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
+            let _ = ctx.SetTextAntialiasMode(prev_aa);
         }
     } else {
-        draw_text(ctx, brush, text, fmt, bounds, color);
+        draw_text(ctx, brush, text, fmt, snapped, color);
     }
 }
 
-#[inline]
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+const GRAD_CACHE_CAP: usize = 96;
+const GRAD_CACHE_MAX_STOPS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GradKey {
+    ctx_ptr: usize,
+    len: u8,
+    stops: [(u32, u32, u32, u32, u32); GRAD_CACHE_MAX_STOPS],
+}
+
+struct GradBrushCache {
+    linear: HashMap<GradKey, ID2D1LinearGradientBrush>,
+    radial: HashMap<GradKey, ID2D1RadialGradientBrush>,
+}
+
+thread_local! {
+    static GRAD_CACHE: RefCell<GradBrushCache> = RefCell::new(GradBrushCache {
+        linear: HashMap::new(),
+        radial: HashMap::new(),
+    });
+}
+
+fn grad_key_parts(stops: &[D2D1_GRADIENT_STOP]) -> Option<(u8, [(u32, u32, u32, u32, u32); GRAD_CACHE_MAX_STOPS])> {
+    if stops.is_empty() || stops.len() > GRAD_CACHE_MAX_STOPS {
+        return None;
     }
+    let mut arr = [(0u32, 0u32, 0u32, 0u32, 0u32); GRAD_CACHE_MAX_STOPS];
+    for (i, s) in stops.iter().enumerate() {
+        arr[i] = (
+            s.position.to_bits(),
+            s.color.r.to_bits(),
+            s.color.g.to_bits(),
+            s.color.b.to_bits(),
+            s.color.a.to_bits(),
+        );
+    }
+    Some((stops.len() as u8, arr))
 }
 
-fn decode_stops_to_linear(stops: &[D2D1_GRADIENT_STOP]) -> Vec<D2D1_GRADIENT_STOP> {
-    stops
-        .iter()
-        .map(|s| D2D1_GRADIENT_STOP {
-            position: s.position,
-            color: D2D1_COLOR_F {
-                r: srgb_to_linear(s.color.r),
-                g: srgb_to_linear(s.color.g),
-                b: srgb_to_linear(s.color.b),
-                a: s.color.a,
-            },
-        })
-        .collect()
+fn make_grad_key(ctx: &ID2D1DeviceContext, stops: &[D2D1_GRADIENT_STOP]) -> Option<GradKey> {
+    let (len, stops) = grad_key_parts(stops)?;
+    Some(GradKey {
+        ctx_ptr: ctx.as_raw() as usize,
+        len,
+        stops,
+    })
 }
 
-/// V7 线性空间（sRGB 精确解码 → SCRGB 线性插值）+ 16BPC 浮点防色带 + 预乘防灰边线性渐变画刷
+/// 清理绑定到指定设备上下文的所有缓存渐变画刷（设备丢失重建 / 销毁前必须调用）
+pub fn invalidate_grad_cache_for_ctx(ctx: &ID2D1DeviceContext) {
+    let ptr = ctx.as_raw() as usize;
+    GRAD_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache.linear.retain(|k, _| k.ctx_ptr != ptr);
+        cache.radial.retain(|k, _| k.ctx_ptr != ptr);
+    });
+}
+
+/// 8BPC sRGB 预乘插值线性渐变画刷（带线程局部有界缓存，命中时 0 GPU 纹理创建）
 pub fn make_optical_grad_brush(
     ctx: &ID2D1DeviceContext,
     start: D2D_POINT_2F,
     end: D2D_POINT_2F,
     stops: &[D2D1_GRADIENT_STOP],
 ) -> Option<ID2D1LinearGradientBrush> {
-    let lin_stops = decode_stops_to_linear(stops);
+    let key = make_grad_key(ctx, stops);
+    if let Some(k) = key {
+        let hit = GRAD_CACHE.with(|c| {
+            let cache = c.borrow();
+            cache.linear.get(&k).map(|brush| {
+                unsafe {
+                    brush.SetStartPoint(start);
+                    brush.SetEndPoint(end);
+                }
+                brush.clone()
+            })
+        });
+        if hit.is_some() {
+            return hit;
+        }
+    }
     unsafe {
         let stop_coll = ctx
             .CreateGradientStopCollection(
-                &lin_stops,
-                D2D1_COLOR_SPACE_SCRGB,
+                stops,
                 D2D1_COLOR_SPACE_SRGB,
-                D2D1_BUFFER_PRECISION_16BPC_FLOAT,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
                 D2D1_EXTEND_MODE_CLAMP,
                 D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
             )
-            .or_else(|_| {
-                ctx.CreateGradientStopCollection(
-                    &lin_stops,
-                    D2D1_COLOR_SPACE_SCRGB,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-                )
-            })
             .ok()?;
-        ctx.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: start,
-                endPoint: end,
-            },
-            None,
-            &stop_coll,
-        )
-        .ok()
+        let brush = ctx
+            .CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: start,
+                    endPoint: end,
+                },
+                None,
+                &stop_coll,
+            )
+            .ok()?;
+        if let Some(k) = key {
+            let cached = brush.clone();
+            GRAD_CACHE.with(|c| {
+                let mut cache = c.borrow_mut();
+                if cache.linear.len() >= GRAD_CACHE_CAP {
+                    cache.linear.clear();
+                }
+                cache.linear.insert(k, cached);
+            });
+        }
+        Some(brush)
     }
 }
 
-/// V7 线性空间径向渐变画刷（用于 5 段高斯空气光晕、焦散聚光、发色渗光与彩色柔和投影）
+/// 8BPC sRGB 预乘插值径向渐变画刷（带线程局部有界缓存，命中时 0 GPU 纹理创建）
 pub fn make_radial_grad_brush(
     ctx: &ID2D1DeviceContext,
     cx: f32,
@@ -930,39 +1136,59 @@ pub fn make_radial_grad_brush(
     ry: f32,
     stops: &[D2D1_GRADIENT_STOP],
 ) -> Option<ID2D1RadialGradientBrush> {
-    let lin_stops = decode_stops_to_linear(stops);
+    let radius_x = rx.max(1.0);
+    let radius_y = ry.max(1.0);
+    let key = make_grad_key(ctx, stops);
+    if let Some(k) = key {
+        let hit = GRAD_CACHE.with(|c| {
+            let cache = c.borrow();
+            cache.radial.get(&k).map(|brush| {
+                unsafe {
+                    brush.SetCenter(D2D_POINT_2F { x: cx, y: cy });
+                    brush.SetRadiusX(radius_x);
+                    brush.SetRadiusY(radius_y);
+                }
+                brush.clone()
+            })
+        });
+        if hit.is_some() {
+            return hit;
+        }
+    }
     unsafe {
         let stop_coll = ctx
             .CreateGradientStopCollection(
-                &lin_stops,
-                D2D1_COLOR_SPACE_SCRGB,
+                stops,
                 D2D1_COLOR_SPACE_SRGB,
-                D2D1_BUFFER_PRECISION_16BPC_FLOAT,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
                 D2D1_EXTEND_MODE_CLAMP,
                 D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
             )
-            .or_else(|_| {
-                ctx.CreateGradientStopCollection(
-                    &lin_stops,
-                    D2D1_COLOR_SPACE_SCRGB,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-                )
-            })
             .ok()?;
-        ctx.CreateRadialGradientBrush(
-            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: D2D_POINT_2F { x: cx, y: cy },
-                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                radiusX: rx.max(1.0),
-                radiusY: ry.max(1.0),
-            },
-            None,
-            &stop_coll,
-        )
-        .ok()
+        let brush = ctx
+            .CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: cx, y: cy },
+                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    radiusX: radius_x,
+                    radiusY: radius_y,
+                },
+                None,
+                &stop_coll,
+            )
+            .ok()?;
+        if let Some(k) = key {
+            let cached = brush.clone();
+            GRAD_CACHE.with(|c| {
+                let mut cache = c.borrow_mut();
+                if cache.radial.len() >= GRAD_CACHE_CAP {
+                    cache.radial.clear();
+                }
+                cache.radial.insert(k, cached);
+            });
+        }
+        Some(brush)
     }
 }
 
@@ -1224,5 +1450,68 @@ pub fn draw_bitmap_rect(ctx: &ID2D1DeviceContext, bmp: &ID2D1Bitmap1, dst: D2D_R
             None,
             None,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop(position: f32, r: f32, g: f32, b: f32, a: f32) -> D2D1_GRADIENT_STOP {
+        D2D1_GRADIENT_STOP {
+            position,
+            color: D2D1_COLOR_F { r, g, b, a },
+        }
+    }
+
+    fn key(ctx_ptr: usize, stops: &[D2D1_GRADIENT_STOP]) -> GradKey {
+        let (len, arr) = grad_key_parts(stops).expect("stops within cache limit");
+        GradKey {
+            ctx_ptr,
+            len,
+            stops: arr,
+        }
+    }
+
+    #[test]
+    fn grad_key_exact_bits_no_false_hits() {
+        let a = [
+            stop(0.0, 1.0, 0.5, 0.25, 1.0),
+            stop(1.0, 0.0, 0.0, 0.0, 0.0),
+        ];
+        let b = [
+            stop(0.0, 1.0, 0.5, 0.25, 1.0),
+            stop(1.0, 0.0, 0.0, 0.0, 0.0),
+        ];
+        assert_eq!(key(0x1234, &a), key(0x1234, &b));
+
+        let diff_pos = [
+            stop(0.0, 1.0, 0.5, 0.25, 1.0),
+            stop(0.75, 0.0, 0.0, 0.0, 0.0),
+        ];
+        assert_ne!(key(0x1234, &a), key(0x1234, &diff_pos));
+
+        let diff_color = [
+            stop(0.0, 1.0, 0.5, 0.25, 1.0),
+            stop(1.0, 0.0, 0.0, 0.01, 0.0),
+        ];
+        assert_ne!(key(0x1234, &a), key(0x1234, &diff_color));
+
+        let diff_alpha = [
+            stop(0.0, 1.0, 0.5, 0.25, 1.0),
+            stop(1.0, 0.0, 0.0, 0.0, 0.5),
+        ];
+        assert_ne!(key(0x1234, &a), key(0x1234, &diff_alpha));
+
+        assert_ne!(key(0x1234, &a), key(0x5678, &a));
+
+        let shorter = [stop(0.0, 1.0, 0.5, 0.25, 1.0)];
+        assert_ne!(key(0x1234, &a), key(0x1234, &shorter));
+
+        assert!(grad_key_parts(&[]).is_none());
+        let too_many = vec![stop(0.0, 1.0, 1.0, 1.0, 1.0); GRAD_CACHE_MAX_STOPS + 1];
+        assert!(grad_key_parts(&too_many).is_none());
+        let exact_many = vec![stop(0.0, 1.0, 1.0, 1.0, 1.0); GRAD_CACHE_MAX_STOPS];
+        assert!(grad_key_parts(&exact_many).is_some());
     }
 }

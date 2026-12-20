@@ -1,16 +1,23 @@
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use std::time::Instant;
+
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, IDWriteTextLayout, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE,
 };
 
 use crate::assets::Expression;
-use crate::charm_physics::{PendulumCharm, QuicksandChamber};
+use crate::charm_physics::{BottomAccentStyle, HaloRimState, OpticalAccentState, PendulumCharm};
 use crate::dcomp::{
     draw_bitmap_rect, draw_text, draw_text_tabular, fill_dot, fill_dot_grad, fill_radial_glow,
     fill_rect_b, fill_rect_grad, fill_rrect, fill_rrect_grad, rect, stroke_hairline_line,
@@ -19,10 +26,10 @@ use crate::dcomp::{
 };
 use crate::editor::TextDoc;
 use crate::frame_geo::{
-    draw_crystal_acrylic_overlay, draw_crystal_acrylic_underlay, draw_v7_selected_pill,
-    FrameGeoCache, HitRegionSnapshot, R_PILL,
+    draw_crystal_acrylic_overlay, draw_crystal_acrylic_underlay, draw_prism_halo_border_ex,
+    draw_v7_selected_pill, FrameGeoCache, HitRegionSnapshot, R_OUTER, R_PILL,
 };
-use crate::ime_engine::{CandidateItem, InlineAction, InlineOption};
+use crate::ime_engine::CandidateItem;
 use crate::theme::{ColorMode, CraftStyle, ThemeTokens};
 
 pub const TOP_PEEK_DIP: f32 = 66.0;
@@ -50,7 +57,6 @@ pub struct FontPack {
     pub code: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
     pub small_bold: IDWriteTextFormat,
-    pub chat_body: IDWriteTextFormat,
     pub active_font_label: String,
 }
 
@@ -135,7 +141,7 @@ impl FontPack {
                 body,
                 body_priv,
                 16.5,
-                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 false,
@@ -191,16 +197,6 @@ impl FontPack {
                 false,
                 true,
             )?,
-            chat_body: core.make_text_format(
-                body,
-                body_priv,
-                13.5,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                true,
-                false,
-            )?,
             active_font_label: label.to_string(),
         })
     }
@@ -223,25 +219,12 @@ pub enum StageBtn {
     ToggleMode,
     TogglePeekCat,
     ToggleLang,
-    ToggleInline,
-    ToggleChat,
     DemoType,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CandHit {
     Candidate(usize),
-    InlineTab(InlineAction),
-    InlineResult(usize),
-    OpenChat,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ChatHit {
-    Close,
-    Send,
-    WriteBack,
-    QuickPrompt(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -315,12 +298,10 @@ pub fn compute_candidate_layout(
     core: &GpuCore,
     fonts: &Fonts,
     style: CraftStyle,
+    accent_style: BottomAccentStyle,
     display_code: &str,
     candidates: &[CandidateItem],
     show_cat: bool,
-    inline_open: bool,
-    inline_action: InlineAction,
-    inline_items: &[InlineOption],
     query_revision: u64,
 ) -> CandidateLayout {
     let fp = fonts.for_style(style);
@@ -330,7 +311,7 @@ pub fn compute_candidate_layout(
     let max_cand_right = max_card_w - right_reserve - 6.0;
 
     let item_top = match style {
-        CraftStyle::CrystalAcrylic => 11.5,
+        CraftStyle::CrystalAcrylic => 12.0,
     };
     let item_bot = item_top + 34.0;
 
@@ -358,7 +339,7 @@ pub fn compute_candidate_layout(
         visible_count += 1;
     }
 
-    let min_w = if inline_open { 520.0 } else { 408.0 };
+    let min_w = 296.0;
     let natural_w = if visible_count == 0 {
         min_w
     } else {
@@ -367,76 +348,26 @@ pub fn compute_candidate_layout(
     let card_w = natural_w.min(max_card_w);
 
     let tab_text = if display_code.is_empty() {
-        "就地润色"
+        "星光输入"
     } else {
         display_code
     };
     let (cw, _) = core.measure_text(tab_text, &fp.code, 220.0, 22.0);
-    let tab_w = (cw + 28.0).clamp(96.0, (card_w - 170.0).max(110.0));
+    let tab_w = (cw + 52.0).clamp(120.0, (card_w - 170.0).max(120.0));
     let cat_cx = match style {
         CraftStyle::CrystalAcrylic => card_w - 72.0,
     };
 
-    // 底部给水晶流沙槽留足呼吸空间
-    let mut card_h = match style {
-        CraftStyle::CrystalAcrylic => 69.0,
+    // 方案 A 保留 14.0 DIP 纤薄光学呼吸带（68.0 DIP）；方案 B Off 上下对称纤薄（5 + 48 + 5 = 58.0 DIP）
+    let card_h = match style {
+        CraftStyle::CrystalAcrylic => {
+            if accent_style == BottomAccentStyle::Off {
+                58.0
+            } else {
+                68.0
+            }
+        }
     };
-    if inline_open {
-        let inline_right = card_w - 20.0;
-        card_h += 128.0;
-
-        let tab_y = 66.0;
-        let mut tx = 20.0;
-        for tab in InlineAction::ALL {
-            let tw = 56.0;
-            hits.push(HitRect {
-                r: rect(tx, tab_y, tx + tw, tab_y + 24.0),
-                id: CandHit::InlineTab(tab),
-            });
-            tx += tw + 6.0;
-        }
-        hits.push(HitRect {
-            r: rect(inline_right - 80.0, tab_y, inline_right, tab_y + 24.0),
-            id: CandHit::OpenChat,
-        });
-
-        let list_y = 114.0;
-        let content_w = (inline_right - 20.0).max(240.0);
-        if inline_action == InlineAction::Kaomoji {
-            let cols = 3;
-            let cell_w = (content_w - (cols as f32 - 1.0) * 6.0) / cols as f32;
-            for (idx, _) in inline_items.iter().take(6).enumerate() {
-                let col = (idx % cols) as f32;
-                let row = (idx / cols) as f32;
-                let rx = 20.0 + col * (cell_w + 6.0);
-                let ry = list_y + row * 31.0;
-                hits.push(HitRect {
-                    r: rect(rx, ry, rx + cell_w, ry + 26.0),
-                    id: CandHit::InlineResult(idx),
-                });
-            }
-        } else if inline_action == InlineAction::Command {
-            let cell_w = (content_w - 6.0) / 2.0;
-            for (idx, _) in inline_items.iter().take(4).enumerate() {
-                let col = (idx % 2) as f32;
-                let row = (idx / 2) as f32;
-                let rx = 20.0 + col * (cell_w + 6.0);
-                let ry = list_y + row * 32.0;
-                hits.push(HitRect {
-                    r: rect(rx, ry, rx + cell_w, ry + 27.0),
-                    id: CandHit::InlineResult(idx),
-                });
-            }
-        } else {
-            for (idx, _) in inline_items.iter().take(2).enumerate() {
-                let ry = list_y + (idx as f32) * 32.0;
-                hits.push(HitRect {
-                    r: rect(20.0, ry, inline_right, ry + 27.0),
-                    id: CandHit::InlineResult(idx),
-                });
-            }
-        }
-    }
 
     CandidateLayout {
         card_w,
@@ -463,7 +394,8 @@ pub fn draw_candidate_window(
     cat_hair_tint: [f32; 3],
     theme: &ThemeTokens,
     layout: &CandidateLayout,
-    quicksand: &QuicksandChamber,
+    accent: &OpticalAccentState,
+    accent_style: BottomAccentStyle,
     charm: &PendulumCharm,
     scale: f32,
     display_code: &str,
@@ -474,12 +406,13 @@ pub fn draw_candidate_window(
     slider_vel_x: f32,
     morph_w: f32,
     morph_h: f32,
-    inline_open: bool,
-    inline_action: InlineAction,
-    inline_header: &str,
-    inline_items: &[InlineOption],
     expr: Expression,
-) -> windows::core::Result<HitRegionSnapshot> {
+    english_mode: bool,
+    en_punct_mode: bool,
+    cat_bounce_y: f32,
+    halo: &HaloRimState,
+) -> windows::core::Result<(HitRegionSnapshot, f64, f64)> {
+    let draw_start = Instant::now();
     let fp = fonts.for_style(theme.style);
     let top_margin = cand_top_margin(layout.show_cat);
     let ox = CAND_PAD_L;
@@ -490,33 +423,57 @@ pub fn draw_candidate_window(
     let tab_x0 = 16.0_f32;
     let tab_h = 24.0_f32;
 
-    let cached = geo_cache.get_or_build(
-        &core.d2d_factory,
-        theme.style,
-        layout.show_cat,
-        false,
-        draw_w,
-        draw_h,
-        draw_cat_cx,
-        cat_diecut_norm,
-    )?;
+    let cached = geo_cache
+        .get_or_build(
+            &core.d2d_factory,
+            theme.style,
+            layout.show_cat,
+            draw_w,
+            draw_h,
+            draw_cat_cx,
+            cat_diecut_norm,
+        )?
+        .clone();
 
+    let tab_r = rect(
+        ox + tab_x0,
+        oy - tab_h + 1.0,
+        ox + tab_x0 + layout.tab_w + 10.0,
+        oy + 6.0,
+    );
     let mut hit_region = HitRegionSnapshot {
         card_l: ox,
         card_t: oy,
-        card_r: ox + draw_w + 8.0,
-        card_b: oy + draw_h + 6.0,
-        tab: Some((ox + tab_x0, oy - tab_h, ox + tab_x0 + layout.tab_w, oy + 4.0)),
+        card_r: ox + draw_w,
+        card_b: oy + draw_h,
+        card_radius: R_OUTER,
+        tab: Some((tab_r.left, tab_r.top, tab_r.right, tab_r.bottom)),
         cat: None,
+        cat_poly: Vec::new(),
+        charm: None,
         drag_bar: None,
         close_btn: None,
     };
     if layout.show_cat {
-        let cat_left = ox + draw_cat_cx - 42.0;
-        let cat_top = oy - 58.0;
-        hit_region.cat = Some((cat_left, cat_top, cat_left + 84.0, oy + 6.0));
+        let cat_size = 78.0_f32;
+        let bounce = cat_bounce_y.clamp(-24.0, 24.0);
+        let cat_left = ox + draw_cat_cx - cat_size * 0.5;
+        let cat_top = oy - 54.0 + bounce;
+        hit_region.cat = Some((
+            cat_left,
+            cat_top,
+            cat_left + cat_size,
+            cat_top + cat_size,
+        ));
+        if cat_diecut_norm.len() >= 8 {
+            hit_region.cat_poly = cat_diecut_norm
+                .iter()
+                .map(|&(nx, ny)| (cat_left + nx * cat_size, cat_top + ny * cat_size))
+                .collect();
+        }
     }
 
+    let end_draw_start;
     unsafe {
         ctx.BeginDraw();
         ctx.Clear(Some(&D2D1_COLOR_F {
@@ -532,8 +489,7 @@ pub fn draw_candidate_window(
             None
         };
 
-        // 1. 顶部清新拼音耳标（彻底淘汰死黑块：主题 1 汽水薄荷晴空渐变条 / 主题 2 鼠尾草锯齿和纸胶带！）
-        let tab_r = rect(ox + tab_x0, oy - tab_h + 1.0, ox + tab_x0 + layout.tab_w + 10.0, oy + 6.0);
+        // 1. 顶部清新拼音耳标（左侧嵌入清晰圆角模式微徽章：中 / EN）
         match theme.style {
             CraftStyle::CrystalAcrylic => {
                 fill_rrect_grad(
@@ -555,11 +511,42 @@ pub fn draw_candidate_window(
                     D2D_POINT_2F { x: tab_r.right, y: tab_r.top },
                     theme.sel_rim_ramp,
                 );
-                fill_dot(ctx, brush, tab_r.left + 12.0, tab_r.top + 11.5, 3.1, theme.sel_accent_bar);
             }
         }
+        let badge_cy = (tab_r.top + oy) * 0.5;
+        let badge_r = rect(tab_r.left + 6.0, badge_cy - 8.5, tab_r.left + 28.0, badge_cy + 8.5);
+        fill_rrect_grad(
+            ctx,
+            badge_r,
+            5.5,
+            scale,
+            D2D_POINT_2F { x: badge_r.left, y: badge_r.top },
+            D2D_POINT_2F { x: badge_r.left, y: badge_r.bottom },
+            theme.badge_ramp,
+        );
+        stroke_rrect_px(ctx, brush, badge_r, 5.5, scale, 1, theme.frame_outer_hi);
+        draw_text(
+            ctx,
+            brush,
+            if english_mode { "EN" } else { "中" },
+            &fp.index,
+            badge_r,
+            theme.badge_text,
+        );
+        fill_dot(
+            ctx,
+            brush,
+            tab_r.right - 9.0,
+            badge_cy,
+            2.6,
+            if en_punct_mode { theme.status_idle } else { theme.sel_accent_bar },
+        );
         let tab_label = if display_code.is_empty() {
-            "就地润色"
+            if english_mode {
+                "英文直通"
+            } else {
+                "星光输入"
+            }
         } else {
             display_code
         };
@@ -569,7 +556,7 @@ pub fn draw_candidate_window(
             brush,
             tab_label,
             &fp.code,
-            rect(tab_r.left + 19.0, tab_r.top + 1.0, tab_r.right - 8.0, oy - 1.0),
+            rect(badge_r.right + 5.0, tab_r.top + 1.0, tab_r.right - 13.0, oy - 1.0),
             theme.tab_text,
         );
 
@@ -578,7 +565,8 @@ pub fn draw_candidate_window(
             CraftStyle::CrystalAcrylic => draw_crystal_acrylic_underlay(
                 ctx,
                 brush,
-                cached,
+                &cached,
+                geo_cache,
                 theme,
                 cat_bmp,
                 cat_hair_tint,
@@ -588,7 +576,9 @@ pub fn draw_candidate_window(
                 draw_h,
                 draw_cat_cx,
                 scale,
-                false,
+                cat_bounce_y,
+                halo,
+                accent_style,
             ),
         }
 
@@ -650,117 +640,17 @@ pub fn draw_candidate_window(
             draw_text_tabular(ctx, core, brush, page_text, &fp.index, pr, theme.text_secondary);
         }
 
-        // 5. 模式 1：无焦点就地润色展开区
-        if inline_open {
-            let inline_right = ox + layout.card_w - 20.0;
-            stroke_hairline_line(ctx, brush, ox + 20.0, oy + 58.0, inline_right, oy + 58.0, scale, theme.divider);
-
-            let tab_y = oy + 66.0;
-            let mut tx = ox + 20.0;
-            for tab in InlineAction::ALL {
-                let active = tab == inline_action;
-                let tr = rect(tx, tab_y, tx + 56.0, tab_y + 24.0);
-                fill_rrect(
-                    ctx,
-                    brush,
-                    tr,
-                    6.0,
-                    scale,
-                    if active { theme.sel_fill } else { theme.chip_fill },
-                );
-                if active {
-                    stroke_rrect_px(ctx, brush, tr, 6.0, scale, 1, theme.sel_border);
-                }
-                draw_text(
-                    ctx,
-                    brush,
-                    tab.label(),
-                    &fp.small_bold,
-                    tr,
-                    if active { theme.sel_text } else { theme.text_secondary },
-                );
-                tx += 62.0;
-            }
-
-            let chat_r = rect(inline_right - 80.0, tab_y, inline_right, tab_y + 24.0);
-            fill_rrect(ctx, brush, chat_r, 6.0, scale, theme.badge_fill);
-            draw_text(ctx, brush, "猫猫聊天", &fp.small_bold, chat_r, theme.badge_text);
-
-            draw_text(
-                ctx,
-                brush,
-                inline_header,
-                &fp.small,
-                rect(ox + 22.0, oy + 94.0, inline_right - 2.0, oy + 110.0),
-                theme.text_secondary,
-            );
-
-            let list_y = oy + 114.0;
-            let content_w = (inline_right - (ox + 20.0)).max(240.0);
-            if inline_action == InlineAction::Kaomoji {
-                let cols = 3;
-                let cell_w = (content_w - (cols as f32 - 1.0) * 6.0) / cols as f32;
-                for (idx, item) in inline_items.iter().take(6).enumerate() {
-                    let col = (idx % cols) as f32;
-                    let row = (idx / cols) as f32;
-                    let rx = ox + 20.0 + col * (cell_w + 6.0);
-                    let ry = list_y + row * 31.0;
-                    let cr = rect(rx, ry, rx + cell_w, ry + 26.0);
-                    fill_rrect(ctx, brush, cr, 6.0, scale, theme.card_sub);
-                    stroke_rrect_px(ctx, brush, cr, 6.0, scale, 1, theme.divider);
-                    draw_text(ctx, brush, &item.preview, &fp.small_bold, cr, theme.text_primary);
-                }
-            } else if inline_action == InlineAction::Command {
-                let cell_w = (content_w - 6.0) / 2.0;
-                for (idx, item) in inline_items.iter().take(4).enumerate() {
-                    let col = (idx % 2) as f32;
-                    let row = (idx / 2) as f32;
-                    let rx = ox + 20.0 + col * (cell_w + 6.0);
-                    let ry = list_y + row * 32.0;
-                    let cr = rect(rx, ry, rx + cell_w, ry + 27.0);
-                    fill_rrect(ctx, brush, cr, 6.0, scale, theme.card_sub);
-                    stroke_rrect_px(ctx, brush, cr, 6.0, scale, 1, theme.divider);
-                    draw_text(
-                        ctx,
-                        brush,
-                        &format!("{}  {}", item.title, item.preview),
-                        &fp.small,
-                        rect(cr.left + 8.0, cr.top, cr.right - 8.0, cr.bottom),
-                        theme.text_primary,
-                    );
-                }
-            } else {
-                for (idx, item) in inline_items.iter().take(2).enumerate() {
-                    let ry = list_y + (idx as f32) * 32.0;
-                    let rr = rect(ox + 20.0, ry, inline_right, ry + 27.0);
-                    fill_rrect(ctx, brush, rr, 6.0, scale, theme.card_sub);
-                    stroke_rrect_px(ctx, brush, rr, 6.0, scale, 1, theme.divider);
-                    let badge = rect(rr.left + 6.0, rr.top + 4.0, rr.left + 64.0, rr.bottom - 4.0);
-                    fill_rrect(ctx, brush, badge, 4.0, scale, theme.badge_fill);
-                    draw_text(ctx, brush, &item.title, &fp.small_bold, badge, theme.badge_text);
-                    draw_text(
-                        ctx,
-                        brush,
-                        &item.preview,
-                        &fp.small,
-                        rect(badge.right + 8.0, rr.top, rr.right - 8.0, rr.bottom),
-                        theme.text_primary,
-                    );
-                }
-            }
-        }
-
         ctx.PopAxisAlignedClip();
 
-        // 6. 顶层光学装饰与物理挂饰（流沙槽 + 薄膜虹彩猫爪吊卡）
+        // 6. 顶层光学装饰与物理挂饰（底部高级光学呼吸带 + 薄膜虹彩猫爪吊卡）
         match theme.style {
             CraftStyle::CrystalAcrylic => draw_crystal_acrylic_overlay(
                 ctx,
                 &core.d2d_factory,
                 brush,
-                cached,
                 theme,
-                quicksand,
+                accent,
+                accent_style,
                 charm,
                 ox,
                 oy,
@@ -769,13 +659,17 @@ pub fn draw_candidate_window(
                 draw_cat_cx,
                 layout.show_cat,
                 scale,
+                cat_bounce_y,
+                halo,
             ),
         }
 
+        end_draw_start = Instant::now();
         ctx.EndDraw(None, None)?;
+        let end_draw_ms = end_draw_start.elapsed().as_secs_f64() * 1000.0;
+        let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
+        Ok((hit_region, draw_ms, end_draw_ms))
     }
-
-    Ok(hit_region)
 }
 
 pub struct StageDrawResult {
@@ -806,9 +700,8 @@ pub fn draw_stage_window(
     composing: &str,
     english_mode: bool,
     show_cat: bool,
-    inline_open: bool,
-    chat_open: bool,
     telemetry: &Telemetry,
+    en_punct_mode: bool,
 ) -> windows::core::Result<StageDrawResult> {
     let fp = fonts.for_style(theme.style);
     let mut hits = Vec::new();
@@ -915,7 +808,7 @@ pub fn draw_stage_window(
             ColorMode::Light => "日间 · 汽水晴空 (F2)".to_string(),
             ColorMode::Dark => "深夜 · 暮海极光 (F2)".to_string(),
         };
-        let btns = [
+        let btns: Vec<(String, StageBtn, bool, f32)> = vec![
             (mode_btn_label, StageBtn::ToggleMode, true, 168.0),
             (
                 format!("猫猫:{} (F3)", if show_cat { "开" } else { "关" }),
@@ -929,8 +822,6 @@ pub fn draw_stage_window(
                 english_mode,
                 80.0,
             ),
-            ("润色 (Ctrl+Space)".to_string(), StageBtn::ToggleInline, inline_open, 130.0),
-            ("猫猫聊天 (Alt+C)".to_string(), StageBtn::ToggleChat, chat_open, 120.0),
             ("演示 (F5)".to_string(), StageBtn::DemoType, false, 80.0),
         ];
 
@@ -1006,12 +897,12 @@ pub fn draw_stage_window(
             format!("ACTIVE {:.0} FPS", telemetry.fps)
         };
         let hud_text = format!(
-            "D2D + DComp  |  {}  |  查词 {:.1} µs  |  绘制 {:.2} ms  |  内存 {:.1} MiB  |  聊天: {}",
+            "D2D + DComp  |  {}  |  查词 {:.1} µs  |  绘制 {:.2} ms  |  内存 {:.1} MiB  |  标点: {}",
             fps_txt,
             telemetry.query_us,
             telemetry.frame_ms,
             telemetry.mem_mib,
-            if chat_open { "已按需实例" } else { "未分配" }
+            if en_punct_mode { "英文" } else { "中文" }
         );
         draw_text_tabular(
             ctx,
@@ -1234,96 +1125,82 @@ pub fn draw_stage_window(
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct ChatMessage {
-    pub from_user: bool,
-    pub text: String,
-    pub writable: bool,
-}
+// ══════════════════════════════════════════════════════════════════════════════
+// 光标旁模式切换汽水浮标（116 × 34 DIP）：中 · ，。 / EN · ,. / 中 · ,.
+// ══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WriteBackState {
-    NoTarget,
-    Ready,
-    AlreadyApplied,
-    StaleCopyable,
-}
+pub const TOAST_W_DIP: f32 = 116.0;
+pub const TOAST_H_DIP: f32 = 34.0;
+pub const TOAST_PAD_DIP: f32 = 12.0;
 
-pub struct ChatDrawResult {
-    pub hits: Vec<HitRect<ChatHit>>,
-    pub hit_region: HitRegionSnapshot,
-    pub scroll_y: f32,
-    pub max_scroll_y: f32,
-}
-
-/// 独立可激活破框猫猫聊天窗（同步适配 V5 王牌双绝竖版华丽外壳 + 物理流沙/摆动挂饰！）
-#[allow(clippy::too_many_arguments)]
-pub fn draw_chat_window(
-    ctx: &ID2D1DeviceContext,
-    core: &GpuCore,
-    brush: &ID2D1SolidColorBrush,
-    geo_cache: &mut FrameGeoCache,
-    fonts: &Fonts,
-    sprites: &GpuSprites,
-    cat_diecut_norm: &[(f32, f32)],
-    cat_hair_tint: [f32; 3],
-    theme: &ThemeTokens,
-    quicksand: &QuicksandChamber,
-    charm: &PendulumCharm,
-    scale: f32,
-    total_w: f32,
-    total_h: f32,
-    show_cat: bool,
-    messages: &[ChatMessage],
-    draft: &str,
-    expr: Expression,
-    wb_state: WriteBackState,
-    feedback_note: &str,
-    scroll_y_in: f32,
-    auto_scroll_bottom: bool,
-) -> windows::core::Result<ChatDrawResult> {
-    let fp = fonts.for_style(theme.style);
-    let top_off = cand_top_margin(show_cat);
-    let ox = CAND_PAD_L;
-    let oy = 8.0 + top_off;
-    let cw = (total_w - CAND_PAD_L - CAND_PAD_R).max(280.0);
-    let ch = (total_h - 8.0 - top_off - CAND_PAD_B).max(260.0);
-    let tab_x0 = 20.0_f32;
-    let tab_w = 158.0_f32;
-    let tab_h = 24.0_f32;
-    let cat_cx = cw - 68.0;
-
-    let cached = geo_cache.get_or_build(
-        &core.d2d_factory,
-        theme.style,
-        show_cat,
-        true,
-        cw,
-        ch,
-        cat_cx,
-        cat_diecut_norm,
-    )?;
-
-    let mut hits = Vec::new();
-    let close_r = rect(ox + cw - 42.0, oy + 14.0, ox + cw - 20.0, oy + 36.0);
-    let mut hit_region = HitRegionSnapshot {
-        card_l: ox,
-        card_t: oy,
-        card_r: ox + cw + 8.0,
-        card_b: oy + ch + 8.0,
-        tab: Some((ox + tab_x0, oy - tab_h, ox + tab_x0 + tab_w, oy + 4.0)),
-        cat: None,
-        drag_bar: Some((ox, oy, ox + cw, oy + 40.0)),
-        close_btn: Some((close_r.left, close_r.top, close_r.right, close_r.bottom)),
-    };
-    if show_cat {
-        hit_region.cat = Some((ox + cat_cx - 42.0, oy - 58.0, ox + cat_cx + 42.0, oy + 6.0));
-    }
-
-    let mut scroll_y = scroll_y_in;
-    let max_scroll_y;
-
+fn snap_toast_text_bounds(ctx: &ID2D1DeviceContext, bounds: D2D_RECT_F) -> D2D_RECT_F {
+    let (mut dpi_x, mut dpi_y) = (96.0_f32, 96.0_f32);
     unsafe {
+        ctx.GetDpi(&mut dpi_x, &mut dpi_y);
+    }
+    let sx = (dpi_x / 96.0).max(1.0);
+    let sy = (dpi_y / 96.0).max(1.0);
+    let left = (bounds.left * sx).round() / sx;
+    let top = (bounds.top * sy).round() / sy;
+    let w = (bounds.right - bounds.left).max(0.0);
+    let h = (bounds.bottom - bounds.top).max(0.0);
+    let right = (bounds.right * sx).round() / sx;
+    let bottom = (bounds.bottom * sy).round() / sy;
+    D2D_RECT_F {
+        left,
+        top,
+        right: right.max(left + w),
+        bottom: bottom.max(top + h),
+    }
+}
+
+/// Toast 淡入淡出专用文字绘制：强制灰度抗锯齿，避免半透明预乘 Alpha 表面上出现 ClearType 彩边/发黑边缘
+fn draw_toast_text_grayscale(
+    ctx: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+    bounds: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+) {
+    unsafe {
+        brush.SetColor(&color);
+        let snapped = snap_toast_text_bounds(ctx, bounds);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let prev_aa = ctx.GetTextAntialiasMode();
+        let _ = ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ctx.DrawText(
+            &wide,
+            fmt,
+            &snapped,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        let _ = ctx.SetTextAntialiasMode(prev_aa);
+    }
+}
+
+/// 独立光标旁浮标渲染入口（透明底，带 alpha 淡入淡出与 pop_scale 弹入）
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mode_toast(
+    ctx: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    fonts: &Fonts,
+    theme: &ThemeTokens,
+    center_x: f32,
+    center_y: f32,
+    scale: f32,
+    english_mode: bool,
+    en_punct_mode: bool,
+    alpha: f32,
+    pop_scale: f32,
+    halo: &HaloRimState,
+    geo_cache: Option<&mut FrameGeoCache>,
+) -> windows::core::Result<()> {
+    unsafe {
+        let prev_aa = ctx.GetTextAntialiasMode();
+        let _ = ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ctx.BeginDraw();
         ctx.Clear(Some(&D2D1_COLOR_F {
             r: 0.0,
@@ -1331,272 +1208,261 @@ pub fn draw_chat_window(
             b: 0.0,
             a: 0.0,
         }));
-
-        let cat_bmp = if show_cat {
-            Some(&sprites.expressions[expr as usize])
-        } else {
-            None
-        };
-
-        // 顶部清新标题耳标（汽水薄荷渐变条 / 鼠尾草和纸胶带，可拖着走！）
-        let tab_r = rect(ox + tab_x0, oy - tab_h + 1.0, ox + tab_x0 + tab_w, oy + 6.0);
-        match theme.style {
-            CraftStyle::CrystalAcrylic => {
-                fill_rrect_grad(
-                    ctx,
-                    tab_r,
-                    9.0,
-                    scale,
-                    D2D_POINT_2F { x: tab_r.left, y: tab_r.top },
-                    D2D_POINT_2F { x: tab_r.right, y: tab_r.bottom },
-                    theme.tab_ramp,
-                );
-                stroke_rrect_grad(
-                    ctx,
-                    tab_r,
-                    9.0,
-                    scale,
-                    1.1,
-                    D2D_POINT_2F { x: tab_r.left, y: tab_r.top },
-                    D2D_POINT_2F { x: tab_r.right, y: tab_r.top },
-                    theme.sel_rim_ramp,
-                );
-                fill_dot(ctx, brush, tab_r.left + 12.0, tab_r.top + 11.5, 3.1, theme.sel_accent_bar);
-            }
-        }
-        draw_text(
+        paint_mode_toast(
             ctx,
             brush,
-            &format!("Gemini 伴侣 · {}", expr.label()),
-            &fp.small_bold,
-            rect(tab_r.left + 18.0, tab_r.top + 1.0, tab_r.right - 6.0, oy - 1.0),
-            theme.tab_text,
-        );
-
-        // 竖版清新渐变外壳底层
-        match theme.style {
-            CraftStyle::CrystalAcrylic => draw_crystal_acrylic_underlay(
-                ctx,
-                brush,
-                cached,
-                theme,
-                cat_bmp,
-                cat_hair_tint,
-                ox,
-                oy,
-                cw,
-                ch,
-                cat_cx,
-                scale,
-                true,
-            ),
-        }
-
-        // 顶栏拖动提示与关闭按钮
-        draw_text(
-            ctx,
-            brush,
-            "拖顶栏移动 · 滚轮翻看历史 · Esc 关闭",
-            &fp.small,
-            rect(ox + 20.0, oy + 14.0, close_r.left - 8.0, oy + 34.0),
-            theme.text_secondary,
-        );
-        fill_rrect(ctx, brush, close_r, 6.0, scale, theme.chip_fill);
-        stroke_rrect_px(ctx, brush, close_r, 6.0, scale, 1, theme.divider);
-        draw_text(ctx, brush, "×", &fp.small_bold, close_r, theme.text_primary);
-        hits.push(HitRect { r: close_r, id: ChatHit::Close });
-
-        // 滚轮历史消息视口
-        let footer_y = ch - 60.0;
-        let msg_top = oy + 42.0;
-        let msg_bottom = oy + footer_y - 34.0;
-        let msg_view = rect(ox + 18.0, msg_top, ox + cw - 18.0, msg_bottom);
-        let msg_view_h = (msg_view.bottom - msg_view.top).max(40.0);
-        let max_bubble_w = (cw - 72.0).max(150.0);
-
-        let mut measured: Vec<(&ChatMessage, f32, f32)> = Vec::with_capacity(messages.len());
-        let mut total_content_h = 4.0_f32;
-        for m in messages {
-            let (tw, th) = core.measure_text(&m.text, &fp.chat_body, max_bubble_w - 22.0, 2000.0);
-            let bw = (tw + 24.0).clamp(84.0, max_bubble_w);
-            let bh = (th + 16.0).max(32.0);
-            measured.push((m, bw, bh));
-            total_content_h += bh + 8.0;
-        }
-        max_scroll_y = (total_content_h - msg_view_h).max(0.0);
-        if auto_scroll_bottom {
-            scroll_y = max_scroll_y;
-        } else {
-            scroll_y = scroll_y.clamp(0.0, max_scroll_y);
-        }
-
-        ctx.PushAxisAlignedClip(&msg_view, D2D1_ANTIALIAS_MODE_ALIASED);
-        let mut my = msg_view.top + 4.0 - scroll_y;
-        for (m, bw, bh) in &measured {
-            if my + *bh >= msg_view.top && my <= msg_view.bottom {
-                let br = if m.from_user {
-                    rect(msg_view.right - *bw - 6.0, my, msg_view.right - 6.0, my + *bh)
-                } else {
-                    rect(msg_view.left + 2.0, my, msg_view.left + 2.0 + *bw, my + *bh)
-                };
-                let fill_c = if m.from_user {
-                    theme.sel_fill
-                } else {
-                    theme.chip_fill
-                };
-                fill_rrect(ctx, brush, br, 8.0, scale, fill_c);
-                stroke_rrect_px(
-                    ctx,
-                    brush,
-                    br,
-                    8.0,
-                    scale,
-                    1,
-                    if m.from_user { theme.sel_border } else { theme.divider },
-                );
-                draw_text(
-                    ctx,
-                    brush,
-                    &m.text,
-                    &fp.chat_body,
-                    rect(br.left + 11.0, br.top + 8.0, br.right - 11.0, br.bottom - 6.0),
-                    if m.from_user { theme.sel_text } else { theme.text_primary },
-                );
-                if m.writable {
-                    fill_dot(ctx, brush, br.right - 6.0, br.top + 6.0, 2.4, theme.status_idle);
-                }
-            }
-            my += *bh + 8.0;
-        }
-        ctx.PopAxisAlignedClip();
-
-        // 快捷提示 + 写回/真复制按钮（按宽度紧凑排布，绝不互相重叠）
-        let qy = oy + footer_y - 28.0;
-        let quicks = ["润色", "夸夸猫", "自检"];
-        let mut qx = ox + 18.0;
-        for (i, q) in quicks.iter().enumerate() {
-            let qr = rect(qx, qy, qx + 52.0, qy + 22.0);
-            fill_rrect(ctx, brush, qr, 6.0, scale, theme.chip_fill);
-            stroke_rrect_px(ctx, brush, qr, 6.0, scale, 1, theme.divider);
-            draw_text(ctx, brush, q, &fp.small_bold, qr, theme.text_primary);
-            hits.push(HitRect { r: qr, id: ChatHit::QuickPrompt(i) });
-            qx += 56.0;
-        }
-
-        let (wb_label, wb_fill, wb_txt, wb_clickable) = match wb_state {
-            WriteBackState::NoTarget => ("先发消息再写回", theme.chip_fill, theme.text_secondary, false),
-            WriteBackState::Ready => ("校验并写回编辑区", theme.badge_fill, theme.badge_text, true),
-            WriteBackState::AlreadyApplied => ("已写回编辑区 ✓", theme.chip_fill, theme.text_secondary, false),
-            WriteBackState::StaleCopyable => ("正文已改 · 复制回复", theme.sel_fill, theme.sel_text, true),
-        };
-        let wb_r = rect(ox + cw - 132.0, qy, ox + cw - 18.0, qy + 22.0);
-        if wb_clickable {
-            fill_rrect_grad(
-                ctx,
-                wb_r,
-                6.0,
-                scale,
-                D2D_POINT_2F { x: wb_r.left, y: wb_r.top },
-                D2D_POINT_2F { x: wb_r.right, y: wb_r.bottom },
-                theme.btn_active_ramp,
-            );
-            stroke_rrect_grad(
-                ctx,
-                wb_r,
-                6.0,
-                scale,
-                1.0,
-                D2D_POINT_2F { x: wb_r.left, y: wb_r.top },
-                D2D_POINT_2F { x: wb_r.right, y: wb_r.top },
-                theme.sel_rim_ramp,
-            );
-        } else {
-            fill_rrect(ctx, brush, wb_r, 6.0, scale, wb_fill);
-            stroke_rrect_px(ctx, brush, wb_r, 6.0, scale, 1, theme.divider);
-        }
-        draw_text(
-            ctx,
-            brush,
-            wb_label,
-            &fp.small_bold,
-            wb_r,
-            if wb_clickable { theme.stage_btn_active_text } else { wb_txt },
-        );
-        if wb_clickable {
-            hits.push(HitRect { r: wb_r, id: ChatHit::WriteBack });
-        }
-
-        // 底部输入条（流沙仓上方留足空间）
-        let iy = oy + footer_y + 4.0;
-        let input_r = rect(ox + 18.0, iy, ox + cw - 78.0, iy + 32.0);
-        fill_rrect(ctx, brush, input_r, 7.0, scale, theme.card_core);
-        stroke_rrect_px(ctx, brush, input_r, 7.0, scale, 1, theme.divider);
-        let placeholder = if !feedback_note.is_empty() && draft.is_empty() {
-            feedback_note
-        } else if draft.is_empty() {
-            "输入任意中英文按 Enter 发送"
-        } else {
-            draft
-        };
-        draw_text(
-            ctx,
-            brush,
-            placeholder,
-            &fp.small,
-            rect(input_r.left + 10.0, input_r.top, input_r.right - 10.0, input_r.bottom),
-            if draft.is_empty() { theme.text_secondary } else { theme.text_primary },
-        );
-
-        let send_r = rect(ox + cw - 70.0, iy, ox + cw - 18.0, iy + 32.0);
-        fill_rrect_grad(
-            ctx,
-            send_r,
-            7.0,
+            fonts,
+            theme,
+            center_x,
+            center_y,
             scale,
-            D2D_POINT_2F { x: send_r.left, y: send_r.top },
-            D2D_POINT_2F { x: send_r.right, y: send_r.bottom },
-            theme.btn_active_ramp,
+            english_mode,
+            en_punct_mode,
+            alpha,
+            pop_scale,
+            halo,
+            geo_cache,
         );
-        stroke_rrect_grad(
-            ctx,
-            send_r,
-            7.0,
-            scale,
-            1.15,
-            D2D_POINT_2F { x: send_r.left, y: send_r.top },
-            D2D_POINT_2F { x: send_r.right, y: send_r.top },
-            theme.sel_rim_ramp,
-        );
-        draw_text(ctx, brush, "发送", &fp.small_bold, send_r, theme.stage_btn_active_text);
-        hits.push(HitRect { r: send_r, id: ChatHit::Send });
-
-        // 顶层光学装饰与物理挂饰
-        match theme.style {
-            CraftStyle::CrystalAcrylic => draw_crystal_acrylic_overlay(
-                ctx,
-                &core.d2d_factory,
-                brush,
-                cached,
-                theme,
-                quicksand,
-                charm,
-                ox,
-                oy,
-                cw,
-                ch,
-                cat_cx,
-                show_cat,
-                scale,
-            ),
-        }
-
+        let _ = ctx.SetTextAntialiasMode(prev_aa);
         ctx.EndDraw(None, None)?;
     }
+    Ok(())
+}
 
-    Ok(ChatDrawResult {
-        hits,
-        hit_region,
-        scroll_y,
-        max_scroll_y,
-    })
+/// 在任意设备上下文上绘制浮标（供合成/测试或浮动层复用）
+#[allow(clippy::too_many_arguments)]
+pub fn paint_mode_toast(
+    ctx: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    fonts: &Fonts,
+    theme: &ThemeTokens,
+    center_x: f32,
+    center_y: f32,
+    scale: f32,
+    english_mode: bool,
+    en_punct_mode: bool,
+    alpha: f32,
+    pop_scale: f32,
+    halo: &HaloRimState,
+    geo_cache: Option<&mut FrameGeoCache>,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.001 {
+        return;
+    }
+    let pop = pop_scale.clamp(0.55, 1.25);
+    let fp = fonts.for_style(theme.style);
+    let ramp = if english_mode {
+        theme.toast_en_ramp
+    } else {
+        theme.toast_cn_ramp
+    };
+    let mut stops = [D2D1_GRADIENT_STOP {
+        position: 0.0,
+        color: D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        },
+    }; 4];
+    let n_stops = ramp.len().min(stops.len());
+    for (dst, st) in stops[..n_stops].iter_mut().zip(ramp.iter()) {
+        *dst = D2D1_GRADIENT_STOP {
+            position: st.position,
+            color: D2D1_COLOR_F {
+                a: st.color.a * a,
+                ..st.color
+            },
+        };
+    }
+    let mut rim_stops = [D2D1_GRADIENT_STOP {
+        position: 0.0,
+        color: D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        },
+    }; 4];
+    let n_rim_stops = theme.sel_rim_ramp.len().min(rim_stops.len());
+    for (dst, st) in rim_stops[..n_rim_stops]
+        .iter_mut()
+        .zip(theme.sel_rim_ramp.iter())
+    {
+        *dst = D2D1_GRADIENT_STOP {
+            position: st.position,
+            color: D2D1_COLOR_F {
+                a: st.color.a * a * 0.92,
+                ..st.color
+            },
+        };
+    }
+    let text_col = D2D1_COLOR_F {
+        a: theme.toast_text.a * a,
+        ..theme.toast_text
+    };
+    let label = if english_mode {
+        "EN · ,."
+    } else if en_punct_mode {
+        "中 · ,."
+    } else {
+        "中 · ，。"
+    };
+
+    let w = TOAST_W_DIP;
+    let h = TOAST_H_DIP;
+    let r = rect(
+        center_x - w * 0.5,
+        center_y - h * 0.5,
+        center_x + w * 0.5,
+        center_y + h * 0.5,
+    );
+    let rad = h * 0.5;
+
+    let mut prev_xf = Matrix3x2::default();
+    unsafe {
+        ctx.GetTransform(&mut prev_xf);
+    }
+    let scale_xf = Matrix3x2 {
+        M11: pop,
+        M12: 0.0,
+        M21: 0.0,
+        M22: pop,
+        M31: 0.0,
+        M32: 0.0,
+    };
+    let pop_xf = Matrix3x2::translation(-center_x, -center_y)
+        * scale_xf
+        * Matrix3x2::translation(center_x, center_y);
+    unsafe {
+        ctx.SetTransform(&(pop_xf * prev_xf));
+    }
+
+    // 汽水浮标柔和接触投影
+    fill_radial_glow(
+        ctx,
+        center_x,
+        r.bottom + 1.5,
+        w * 0.52,
+        11.0,
+        D2D1_COLOR_F {
+            a: 0.22 * a,
+            ..theme.shadow_hard
+        },
+    );
+    // 微流光棱镜细边（外移 0.5px，外溢光晕与流光细环完整贴合胶囊外缘，主体内部清透）
+    let _ = draw_prism_halo_border_ex(
+        ctx,
+        brush,
+        theme,
+        rect(r.left - 0.5, r.top - 0.5, r.right + 0.5, r.bottom + 0.5),
+        rad + 0.5,
+        halo,
+        a * 0.85,
+        0.62,
+        false,
+        geo_cache,
+    );
+    fill_rrect_grad(
+        ctx,
+        r,
+        rad,
+        scale,
+        D2D_POINT_2F {
+            x: r.left,
+            y: r.top,
+        },
+        D2D_POINT_2F {
+            x: r.left,
+            y: r.bottom,
+        },
+        &stops[..n_stops],
+    );
+    // 顶部微高光条
+    fill_rrect(
+        ctx,
+        brush,
+        rect(
+            r.left + 10.0,
+            r.top + 2.2,
+            r.right - 10.0,
+            r.top + 4.4,
+        ),
+        1.1,
+        scale,
+        D2D1_COLOR_F {
+            a: 0.42 * a,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+        },
+    );
+    stroke_rrect_grad(
+        ctx,
+        r,
+        rad,
+        scale,
+        1.15,
+        D2D_POINT_2F {
+            x: r.left,
+            y: r.top,
+        },
+        D2D_POINT_2F {
+            x: r.right,
+            y: r.top,
+        },
+        &rim_stops[..n_rim_stops],
+    );
+
+    // 状态彩点：语言态 + 标点态
+    let lang_dot = if english_mode {
+        theme.status_idle
+    } else {
+        theme.status_active
+    };
+    let punct_dot = if en_punct_mode || english_mode {
+        theme.status_idle
+    } else {
+        theme.sel_accent_bar
+    };
+    fill_dot(
+        ctx,
+        brush,
+        r.left + 15.0,
+        center_y,
+        4.1,
+        D2D1_COLOR_F {
+            a: lang_dot.a * a,
+            ..lang_dot
+        },
+    );
+    fill_dot(
+        ctx,
+        brush,
+        r.left + 24.0,
+        center_y,
+        2.5,
+        D2D1_COLOR_F {
+            a: punct_dot.a * a,
+            ..punct_dot
+        },
+    );
+
+    let label_bounds = rect(
+        r.left + 30.0,
+        r.top + 1.0,
+        r.right - 8.0,
+        r.bottom - 1.0,
+    );
+    unsafe {
+        let prev_aa = ctx.GetTextAntialiasMode();
+        let _ = ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        draw_toast_text_grayscale(ctx, brush, label, &fp.button, label_bounds, text_col);
+        let _ = ctx.SetTextAntialiasMode(prev_aa);
+    }
+
+    unsafe {
+        ctx.SetTransform(&prev_xf);
+    }
 }

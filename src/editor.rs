@@ -233,6 +233,8 @@ impl TextDoc {
         true
     }
 
+    /// 范围替换（纯编辑原语；AI 写回入口关闭后保留供通用编辑与单测使用）
+    #[allow(dead_code)]
     pub fn replace_range(&mut self, range: Range<usize>, replacement: &str) -> bool {
         if range.start > range.end
             || range.end > self.text.len()
@@ -248,22 +250,6 @@ impl TextDoc {
         self.revision += 1;
         self.follow_caret = true;
         true
-    }
-
-    /// 返回 Mode 1 就地润色/翻译/续写绑定的目标字节范围（优先选区，否则当前光标所在非空行或当前行）
-    pub fn target_inline_range(&self) -> Range<usize> {
-        if let Some(r) = self.selection() {
-            return r;
-        }
-        let start = self.text[..self.cursor]
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let end = self.text[self.cursor..]
-            .find('\n')
-            .map(|i| self.cursor + i)
-            .unwrap_or(self.text.len());
-        start..end
     }
 
     pub fn undo(&mut self) -> bool {
@@ -444,7 +430,6 @@ mod tests {
     #[test]
     fn editor_middle_edit_selection_undo_and_surrogates() {
         let mut doc = TextDoc::new("第一行\n你好世界");
-        assert_eq!(doc.target_inline_range(), "第一行\n".len()..doc.text.len());
 
         // 移动光标到「你」和「好」中间插入
         doc.move_left(false);
@@ -466,11 +451,15 @@ mod tests {
         assert!(doc.redo());
         assert_eq!(doc.text, "第一行\n你超棒好世界");
 
-        // 末尾空行时，target_inline_range 精确落在空行而非误取上一行
-        doc.move_end(false);
-        doc.insert_str("\n");
-        let r = doc.target_inline_range();
-        assert_eq!(r, doc.text.len()..doc.text.len());
+        // 纯范围替换原语：合法范围生效，越界/非字符边界拒绝且不破坏文档
+        let start = doc.text.find("超棒").unwrap();
+        assert!(doc.replace_range(start..start + "超棒".len(), "超赞"));
+        assert_eq!(doc.text, "第一行\n你超赞好世界");
+        assert!(!doc.replace_range(start..start + 999, "x"));
+        assert!(!doc.replace_range(1..2, "x"));
+        assert_eq!(doc.text, "第一行\n你超赞好世界");
+        assert!(doc.undo());
+        assert_eq!(doc.text, "第一行\n你超棒好世界");
 
         // UTF-16 代理对合成（😀 = U+1F600 = 0xD83D 0xDE00）
         let mut dec = SurrogateDecoder::default();

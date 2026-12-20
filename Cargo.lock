@@ -112,7 +112,21 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "png",
+ "starlight-protocol",
  "windows",
+]
+
+[[package]]
+name = "starlight-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "starlight-tsf"
+version = "0.1.0"
+dependencies = [
+ "starlight-protocol",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
